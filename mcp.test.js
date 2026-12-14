@@ -1,0 +1,206 @@
+const assert = require('node:assert/strict')
+const crypto = require('node:crypto')
+const { EventEmitter } = require('node:events')
+const fs = require('node:fs')
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
+const {
+  StreamableHTTPClientTransport,
+} = require('@modelcontextprotocol/sdk/client/streamableHttp.js')
+const { createAppServer } = require('./server')
+const origin = 'https://example.test'
+const resource = origin + '/mcp'
+const redirect_uri = 'https://chatgpt.com/connector_platform_oauth_redirect'
+const password = 'only-in-test'
+const form = (fields) => ({ method: 'POST', body: new URLSearchParams(fields) })
+async function test() {
+  const dir = fs.mkdtempSync(
+    require('node:path').join(require('node:os').tmpdir(), 'wa-mcp-'),
+  )
+  const wa = new EventEmitter()
+  const app = createAppServer({
+    client: wa,
+    appPassword: password,
+    mcpOrigin: origin,
+    port: 0,
+    host: '127.0.0.1',
+    dataDir: dir,
+  })
+  await app.listen()
+  const base = 'http://127.0.0.1:' + app.server.address().port
+  const request = (path, opts) => fetch(base + path, opts)
+  const client = new Client({ name: 'test', version: '1' })
+  try {
+    const unauthorized = await request('/mcp')
+    assert.equal(unauthorized.status, 401)
+    assert.match(
+      unauthorized.headers.get('www-authenticate'),
+      /oauth-protected-resource\/mcp/,
+    )
+    assert.equal(
+      (
+        await (
+          await request('/.well-known/oauth-protected-resource/mcp')
+        ).json()
+      ).resource,
+      resource,
+    )
+    const metadata = await (
+      await request('/.well-known/oauth-authorization-server')
+    ).json()
+    assert.equal(metadata.issuer, origin)
+    const register = (redirect) =>
+      request('/oauth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ redirect_uris: [redirect] }),
+      })
+    assert.equal((await register('https://other.invalid/')).status, 400)
+    const { client_id } = await (await register(redirect_uri)).json()
+    const code_verifier = crypto.randomBytes(32).toString('base64url')
+    const code_challenge = crypto
+      .createHash('sha256')
+      .update(code_verifier)
+      .digest('base64url')
+    const authorize = () =>
+      request(
+        '/oauth/authorize?' +
+          new URLSearchParams({
+            resource,
+            redirect_uri,
+            client_id,
+            response_type: 'code',
+            state: 'example',
+            code_challenge,
+            code_challenge_method: 'S256',
+          }),
+      )
+    async function confirmation(page) {
+      const cookie = page.headers.get('set-cookie').split(';')[0]
+      const html = await page.text()
+      const nonce = html.match(/name="nonce" value="([^"]+)"/)[1]
+      return {
+        html,
+        submit: (secret, choice = 'yes') =>
+          request('/oauth/confirm', {
+            ...form({ nonce, password: secret, choice }),
+            redirect: 'manual',
+            headers: { cookie, origin },
+          }),
+      }
+    }
+    const consent = await confirmation(await authorize())
+    assert.equal((await consent.submit('incorrect')).status, 403)
+    const result = await consent.submit(password)
+    assert.equal(result.status, 303)
+    const location = new URL(result.headers.get('location'))
+    assert.equal(location.searchParams.get('iss'), origin)
+    assert.equal(location.searchParams.get('state'), 'example')
+    const exchange = {
+      client_id,
+      resource,
+      redirect_uri,
+      code_verifier,
+      code: location.searchParams.get('code'),
+      grant_type: 'authorization_code',
+    }
+    const token = (fields) => request('/oauth/token', form(fields))
+    const { access_token, refresh_token } = await (await token(exchange)).json()
+    assert.ok(access_token && refresh_token)
+    assert.equal((await token(exchange)).status, 400)
+    const bad = await (await confirmation(await authorize())).submit(password)
+    assert.equal(
+      (
+        await token({
+          ...exchange,
+          code: new URL(bad.headers.get('location')).searchParams.get('code'),
+          code_verifier: 'a'.repeat(43),
+        })
+      ).status,
+      400,
+    )
+    const renew = {
+      client_id,
+      resource,
+      grant_type: 'refresh_token',
+      refresh_token,
+    }
+    assert.equal((await token(renew)).status, 200)
+    assert.equal((await token(renew)).status, 400)
+    const headers = { Authorization: 'Bearer ' + access_token }
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(base + '/mcp'), {
+        requestInit: { headers },
+      }),
+    )
+    const { tools } = await client.listTools()
+    assert.equal(tools.length, 7)
+    const call = (name, args = {}) => client.callTool({ name, arguments: args })
+    assert.equal((await call('list_chats')).isError, true)
+    const chatId = '12345678@c.us'
+    app.setStateForTest({ phase: 'ready', me: { id: 'owner' } })
+    let sends = 0
+    app.assistant.getChats = async () => [
+      { id: chatId, name: 'Demo', unreadCount: 2 },
+    ]
+    app.assistant.sendMessage = async (data) => {
+      assert.equal(data.chatId, chatId)
+      sends++
+    }
+    assert.match(
+      (await call('list_chats', { filter: 'unread' })).content[0].text,
+      /Demo/,
+    )
+    app.assistant.getMessages = async () => [
+      { id: 'demo', chatId, body: 'Test result' },
+    ]
+    app.assistant.searchMessages = app.assistant.getMessages
+    app.assistant.getContacts = async () => [
+      { id: chatId, name: 'Test result', number: '12345678' },
+    ]
+    app.assistant.downloadMedia = async () => ({
+      data: 'VGVzdA==',
+      mimetype: 'text/plain',
+    })
+    assert.equal(
+      JSON.parse((await call('connection_status')).content[0].text).ready,
+      true,
+    )
+    for (const [name, args] of [
+      ['read_messages', { chatId }],
+      ['search_messages', { query: 'Test' }],
+      ['search_contacts', { query: 'Test' }],
+    ]) {
+      assert.match((await call(name, args)).content[0].text, /Test result/)
+    }
+    assert.equal(
+      (await call('get_attachment', { messageId: 'demo' })).content[0].resource
+        .blob,
+      'VGVzdA==',
+    )
+    const draft = JSON.parse(
+      (await call('prepare_message', { chatId, text: '<hello>' })).content[0]
+        .text,
+    )
+    const review = await confirmation(
+      await request(draft.reviewUrl.slice(origin.length)),
+    )
+    assert.match(review.html, /&lt;hello&gt;/)
+    assert.equal(sends, 0)
+    assert.equal((await review.submit('incorrect')).status, 403)
+    assert.equal(sends, 0)
+    assert.equal((await review.submit(password)).status, 200)
+    assert.equal((await review.submit(password)).status, 410)
+    assert.equal(sends, 1)
+    wa.emit('disconnected', 'test')
+    assert.equal((await request('/mcp', { headers })).status, 401)
+    console.log('MCP OAuth, transport and approval tests passed')
+  } finally {
+    await client.close()
+    app.server.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+test().catch((err) => {
+  console.error(err)
+  process.exitCode = 1
+})

@@ -232,6 +232,7 @@ function createAppServer(options = {}) {
   })
 
   client.on('disconnected', reason => {
+    mcp.reset()
     updateState({
       status: 'Disconnected: ' + String(reason || 'unknown'),
       phase: 'disconnected',
@@ -370,12 +371,27 @@ function createAppServer(options = {}) {
     if (state.phase !== 'ready') throw Error('WhatsApp is not connected yet (' + state.status + ')')
   }
 
+  const mcp = require('./mcp').createMcp({
+    origin: options.mcpOrigin || process.env.MCP_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL,
+    password: appPassword,
+    assistant,
+    match: timingSafeMatch,
+    account: () => state.phase === 'ready' ? state.me?.id : null
+  })
+
   const server = http.createServer(async (req, res) => {
+    let url
+    try { url = new URL(req.url, 'http://localhost') }
+    catch { return sendJson(res, 400, { error: 'Invalid URL' }) }
+    const pathname = url.pathname
+    try {
+      if (await mcp.handle(req, res, url) !== false) return
+    } catch {
+      if (!res.headersSent) return sendJson(res, 400, { error: 'Invalid MCP request' })
+      return res.end()
+    }
     applyHeaders(req, res)
     if (req.method === 'OPTIONS') return res.writeHead(204).end()
-
-    const url = new URL(req.url, `http://${req.headers.host || `${host}:${port}`}`)
-    const pathname = url.pathname
 
     try {
       // Static frontend routes
@@ -479,6 +495,7 @@ function createAppServer(options = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/logout') {
+        mcp.reset()
         await client.logout().catch(() => {})
         updateState({ phase: 'disconnected', status: 'Logged out. Restart helper to link a new device.', me: null, qr: '' })
         return sendJson(res, 200, { ok: true })
