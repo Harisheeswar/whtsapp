@@ -95,6 +95,44 @@ function createAppServer(options = {}) {
     lastError: ''
   }
 
+  let pendingStart = null
+  let stopping = false
+
+  function startClient(restart = false) {
+    if (stopping || pendingStart) return false
+    updateState({ phase: 'starting', status: restart ? 'Restarting WhatsApp…' : 'Starting WhatsApp…',
+      qr: '', pairingCode: '', lastError: '' })
+    pendingStart = Promise.resolve().then(async () => {
+      if (restart) await client.destroy()
+      else if (options.prepareProfile) options.prepareProfile()
+      if (!stopping) await client.initialize()
+    }).catch(err => {
+      updateState({ phase: 'auth_failure', status: 'WhatsApp startup failed',
+        lastError: err.message || 'Could not initialize WhatsApp' })
+    }).finally(() => { pendingStart = null })
+    return true
+  }
+
+  async function shutdown() {
+    if (stopping) return
+    stopping = true
+    server.close()
+    for (const response of sseClients) response.end()
+    const timeout = setTimeout(() => process.exit(1), 20000)
+    try {
+      await client.destroy()
+      if (pendingStart) {
+        await pendingStart
+        await client.destroy()
+      }
+      clearTimeout(timeout)
+      process.exit(0)
+    } catch (err) {
+      console.error('WhatsApp shutdown failed:', err.message)
+      process.exit(1)
+    }
+  }
+
   function updateState(patch) {
     Object.assign(state, patch)
     emitState().catch(() => {})
@@ -447,19 +485,13 @@ function createAppServer(options = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/restart') {
-        updateState({ status: 'Restarting WhatsApp client…', phase: 'starting', qr: '', pairingCode: '' })
-        await client.destroy().catch(() => {})
-        client.initialize().catch(err => updateState({ phase: 'auth_failure', status: 'Restart failed', lastError: err.message }))
+        if (!startClient(true)) return sendJson(res, 409, { error: 'WhatsApp is already starting or stopping.' })
         return sendJson(res, 200, { ok: true })
       }
 
       if (req.method === 'POST' && pathname === '/api/stop') {
         sendJson(res, 200, { ok: true })
-        setTimeout(async () => {
-          server.close()
-          await client.destroy().catch(() => {})
-          process.exit(0)
-        }, 150)
+        setTimeout(shutdown, 150)
         return
       }
 
@@ -644,6 +676,8 @@ function createAppServer(options = {}) {
     assistant,
     bulk,
     store,
+    startClient,
+    shutdown,
     setStateForTest: updateState,
     listen: () => new Promise(resolve => server.listen(port, host, resolve))
   }
@@ -671,16 +705,20 @@ if (require.main === module) {
     puppeteer: puppeteerOpts
   })
 
-  const app = createAppServer({ client, WAWebJS, host, port })
+  function prepareProfile() {
+    if (process.platform !== 'linux' || process.env.RENDER !== 'true' || !process.env.DATA_DIR) return
+    const { recoverRenderLock } = require('./profile-lock')
+    if (recoverRenderLock(path.resolve(profilePath, 'session'))) {
+      console.log('Removed stale Chromium profile lock from a previous deployment')
+    }
+  }
+
+  const app = createAppServer({ client, WAWebJS, host, port, prepareProfile })
+  process.once('SIGTERM', app.shutdown)
+  process.once('SIGINT', app.shutdown)
   app.listen().then(() => {
     console.log(`WhatsApp Helper running at http://${host}:${port}/`)
-    client.initialize().catch(err => {
-      app.setStateForTest({
-        phase: 'auth_failure',
-        status: 'Startup failed. Run npm start in this folder for diagnostics.',
-        lastError: err?.message || 'Initialization failed'
-      })
-    })
+    app.startClient()
   })
 }
 

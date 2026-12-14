@@ -133,6 +133,29 @@ async function runTests() {
 
   try {
     // 1. Store tests
+    if (process.platform === 'linux') {
+      const { recoverRenderLock } = require('./profile-lock')
+      const session = path.join(tmpDir, 'session')
+      const proc = path.join(tmpDir, 'proc')
+      fs.mkdirSync(session)
+      fs.mkdirSync(path.join(proc, '42'), { recursive: true })
+      const lock = path.join(session, 'SingletonLock')
+      const socket = path.join(session, 'SingletonSocket')
+      const cmd = path.join(proc, '42', 'cmdline')
+      fs.writeFileSync(path.join(session, 'Preferences'), 'preserved')
+      fs.symlinkSync('previous-container-42', lock)
+      fs.writeFileSync(cmd, 'chromium\0--user-data-dir=' + session + '\0')
+      assert.equal(recoverRenderLock(session, proc), false)
+      fs.writeFileSync(cmd, 'node')
+      fs.writeFileSync(socket, 'busy')
+      assert.equal(recoverRenderLock(session, proc), false)
+      fs.unlinkSync(socket)
+      assert.equal(recoverRenderLock(session, proc), true)
+      assert.equal(recoverRenderLock(session, proc), false)
+      assert.equal(fs.readFileSync(path.join(session, 'Preferences'), 'utf8'), 'preserved')
+      fs.symlinkSync(os.hostname() + '-42', lock)
+      assert.equal(recoverRenderLock(session, proc), false)
+    }
     const store = createStore(tmpDir)
     assert.equal(store.getConfig().allowAnyEmbed, true)
     const updatedCfg = store.updateConfig({ defaultCountryCode: '+91', allowAnyEmbed: false, embedOrigins: ['https://mysite.com'] })
@@ -231,6 +254,20 @@ async function runTests() {
       assert.equal(cssRes.status, 200)
       const jsRes = await fetch(baseUrl + '/public/app.js')
       assert.equal(jsRes.status, 200)
+
+      let release, starts = 0, closes = 0
+      client.initialize = () => new Promise(resolve => { starts++; release = resolve })
+      client.destroy = async () => { closes++ }
+      assert.equal(app.startClient(), true)
+      const restart = () => fetch(baseUrl + '/api/restart', { method: 'POST' })
+      assert.equal((await restart()).status, 409)
+      release()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal((await restart()).status, 200)
+      assert.equal((await restart()).status, 409)
+      assert.equal(starts, 2)
+      assert.equal(closes, 1)
+      release()
 
       // Before ready, /api/chats returns 400
       const notReadyRes = await fetch(baseUrl + '/api/chats')
