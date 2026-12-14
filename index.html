@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WhatsApp Tool</title>
+  <link rel="stylesheet" href="/public/styles.css">
+</head>
+<body data-theme="light">
+  <!-- Password Gate (shown when APP_PASSWORD is set) -->
+  <div id="loginScreen" class="auth-screen hidden">
+    <div class="auth-card" style="max-width:400px;">
+      <div class="auth-brand">
+        <div class="wa-logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="32" height="32"><path fill="currentColor" d="M16 3C8.82 3 3 8.82 3 16c0 2.31.61 4.56 1.76 6.53L3.1 28.9l6.54-1.63A12.93 12.93 0 0 0 16 29c7.18 0 13-5.82 13-13S23.18 3 16 3zm7.36 18.35c-.31.87-1.78 1.66-2.46 1.76-.63.1-1.43.14-2.31-.14-.53-.17-1.22-.4-2.1-.78-3.7-1.6-6.11-5.32-6.3-5.57-.18-.24-1.5-2-1.5-3.82 0-1.81.95-2.7 1.29-3.07.34-.37.74-.46.99-.46.25 0 .49 0 .71.01.23.01.53-.09.83.63.31.74 1.05 2.55 1.14 2.74.09.18.15.4.03.64-.12.24-.18.4-.37.62-.18.21-.39.48-.55.64-.18.19-.38.39-.16.76.22.37.96 1.59 2.07 2.58 1.42 1.27 2.62 1.66 2.99 1.85.37.18.59.15.8-.09.22-.25.92-1.08 1.17-1.45.25-.37.49-.31.83-.18.34.12 2.15 1.02 2.52 1.2.37.18.62.28.71.43.09.16.09.9-.22 1.77z"/></svg>
+        </div>
+        <div>
+          <h1>Unlock WhatsApp Tool</h1>
+          <p class="muted">Enter access password to continue</p>
+        </div>
+      </div>
+      <form id="loginForm" class="form-row">
+        <input id="loginPasswordInput" type="password" placeholder="Access password" required autocomplete="current-password">
+        <button type="submit" class="btn btn-primary" style="margin-top:8px;">Unlock</button>
+        <p id="loginError" class="small" style="color:var(--danger);margin:6px 0 0;"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Auth / Connection Overlay -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="wa-logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="32" height="32"><path fill="currentColor" d="M16 3C8.82 3 3 8.82 3 16c0 2.31.61 4.56 1.76 6.53L3.1 28.9l6.54-1.63A12.93 12.93 0 0 0 16 29c7.18 0 13-5.82 13-13S23.18 3 16 3zm7.36 18.35c-.31.87-1.78 1.66-2.46 1.76-.63.1-1.43.14-2.31-.14-.53-.17-1.22-.4-2.1-.78-3.7-1.6-6.11-5.32-6.3-5.57-.18-.24-1.5-2-1.5-3.82 0-1.81.95-2.7 1.29-3.07.34-.37.74-.46.99-.46.25 0 .49 0 .71.01.23.01.53-.09.83.63.31.74 1.05 2.55 1.14 2.74.09.18.15.4.03.64-.12.24-.18.4-.37.62-.18.21-.39.48-.55.64-.18.19-.38.39-.16.76.22.37.96 1.59 2.07 2.58 1.42 1.27 2.62 1.66 2.99 1.85.37.18.59.15.8-.09.22-.25.92-1.08 1.17-1.45.25-.37.49-.31.83-.18.34.12 2.15 1.02 2.52 1.2.37.18.62.28.71.43.09.16.09.9-.22 1.77z"/></svg>
+        </div>
+        <div>
+          <h1>WhatsApp Web Tool</h1>
+          <p id="authStatusText" class="muted">Starting…</p>
+        </div>
+      </div>
+
+      <div id="loadingBarWrap" class="progress-wrap hidden">
+        <div id="loadingBarFill" class="progress-fill" style="width:0%"></div>
+      </div>
+
+      <div id="qrBox" class="qr-box hidden">
+        <img id="qrImage" alt="Scan with WhatsApp Linked Devices">
+        <ol class="steps-list">
+          <li>Open <strong>WhatsApp</strong> on your phone</li>
+          <li>Tap <strong>Settings</strong> or <strong>Menu</strong> &rarr; <strong>Linked devices</strong></li>
+          <li>Tap <strong>Link a device</strong> and scan this QR code</li>
+        </ol>
+      </div>
+
+      <div id="pairBox" class="pair-box hidden">
+        <div class="pair-input-row">
+          <input id="pairPhoneInput" type="text" placeholder="Phone with country code (e.g. 919876543210)">
+          <button id="requestPairBtn" class="btn btn-primary">Get Code</button>
+        </div>
+        <div id="pairCodeDisplay" class="pair-code hidden"></div>
+      </div>
+
+      <div class="auth-actions">
+        <button id="togglePairModeBtn" class="btn btn-ghost">Link with phone number instead</button>
+        <div class="spacer"></div>
+        <button id="restartBtn" class="btn btn-ghost">Restart</button>
+        <button id="stopAuthBtn" class="btn btn-danger-ghost">Stop Helper</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- Narrow Navigation Rail -->
+    <nav class="nav-rail" aria-label="Workspace modes">
+      <button class="rail-btn active" data-view="chats" title="Chats">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.2L4 17.2V4h16v12z"/></svg>
+        <span id="totalUnreadPill" class="rail-badge hidden">0</span>
+      </button>
+      <button class="rail-btn" data-view="bulk" title="Bulk Messages">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+      </button>
+      <div class="rail-spacer"></div>
+      <button id="themeBtn" class="rail-btn" title="Toggle Dark/Light Theme">
+        <svg viewBox="0 0 24 24" width="21" height="21"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/></svg>
+      </button>
+      <button id="embedSettingsBtn" class="rail-btn" title="Embed in Website & Settings">
+        <svg viewBox="0 0 24 24" width="21" height="21"><path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+      </button>
+    </nav>
+
+    <!-- View 1: WhatsApp Chats -->
+    <section id="chatsView" class="chats-view">
+      <aside class="chat-sidebar">
+        <header class="sidebar-header">
+          <div class="me-pill">
+            <div id="meAvatar" class="avatar">ME</div>
+            <div class="me-meta">
+              <strong id="meName">WhatsApp</strong>
+              <span id="mePhone" class="muted small">Connected</span>
+            </div>
+          </div>
+          <div class="header-actions">
+            <button id="newChatBtn" class="icon-btn" title="New Chat">+</button>
+            <button id="newGroupBtn" class="icon-btn" title="New Group">&#128101;</button>
+            <button id="refreshChatsBtn" class="icon-btn" title="Refresh Chats">&#8635;</button>
+          </div>
+        </header>
+
+        <div class="search-box">
+          <input id="chatSearchInput" type="search" placeholder="Search chats or press Enter to search messages">
+        </div>
+
+        <div class="filter-chips" id="chatFilters">
+          <button class="chip active" data-filter="all">All</button>
+          <button class="chip" data-filter="unread">Unread</button>
+          <button class="chip" data-filter="direct">Direct</button>
+          <button class="chip" data-filter="groups">Groups</button>
+          <button class="chip" data-filter="archived">Archived</button>
+        </div>
+
+        <div id="globalSearchPanel" class="global-search hidden">
+          <div class="global-search-head">
+            <span>Message search results</span>
+            <button id="closeGlobalSearchBtn" class="icon-btn small-btn">&times;</button>
+          </div>
+          <div id="globalSearchList"></div>
+        </div>
+
+        <div id="chatList" class="chat-list"></div>
+      </aside>
+
+      <main class="chat-stage">
+        <div id="emptyStage" class="empty-stage">
+          <div class="empty-card">
+            <h2>WhatsApp Web inside your tool</h2>
+            <p class="muted">Select a chat to message with live blue-tick read receipts, media, replies, reactions, polls, and groups — or switch to <strong>Bulk Messages</strong> on the left.</p>
+          </div>
+        </div>
+
+        <div id="activeChatWrap" class="active-chat hidden">
+          <header class="chat-header">
+            <button id="mobileBackBtn" class="icon-btn mobile-only" title="Back">&larr;</button>
+            <div id="activeAvatar" class="avatar">?</div>
+            <div class="chat-header-meta" id="openInfoBtn">
+              <strong id="activeChatName">Chat</strong>
+              <span id="activeChatSub" class="muted small">Click for contact/group info</span>
+            </div>
+            <div class="header-actions">
+              <button id="searchInChatBtn" class="icon-btn" title="Search in chat">&#128269;</button>
+              <button id="loadMoreMsgsBtn" class="icon-btn" title="Load older messages">&#8679;</button>
+              <button id="chatInfoToggleBtn" class="icon-btn" title="Contact / Group Info">&#9432;</button>
+              <div class="dropdown-wrap">
+                <button id="chatMenuBtn" class="icon-btn" title="Chat Actions">&#8942;</button>
+                <div id="chatMenu" class="dropdown hidden">
+                  <button data-chat-action="seen">Mark as read</button>
+                  <button data-chat-action="unread">Mark as unread</button>
+                  <button data-chat-action="pin">Pin / Unpin chat</button>
+                  <button data-chat-action="mute">Mute / Unmute</button>
+                  <button data-chat-action="archive">Archive / Unarchive</button>
+                  <button data-chat-action="clear" class="danger">Clear messages</button>
+                  <button data-chat-action="delete" class="danger">Delete chat</button>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <div id="inChatSearchBar" class="in-chat-search hidden">
+            <input id="inChatSearchInput" type="search" placeholder="Find in this conversation…">
+            <button id="closeInChatSearchBtn" class="icon-btn">&times;</button>
+          </div>
+
+          <div id="messageList" class="message-list"></div>
+
+          <!-- Reply / Attachment Preview Bars -->
+          <div id="replyBar" class="compose-banner hidden">
+            <div class="banner-body">
+              <strong id="replyBannerAuthor">Replying</strong>
+              <span id="replyBannerText" class="muted"></span>
+            </div>
+            <button id="cancelReplyBtn" class="icon-btn">&times;</button>
+          </div>
+
+          <div id="attachBar" class="compose-banner hidden">
+            <div class="banner-body">
+              <strong id="attachName">Attachment</strong>
+              <div class="attach-options">
+                <label><input type="checkbox" id="optAsDoc"> Send as Document</label>
+                <label><input type="checkbox" id="optAsVoice"> Voice Note</label>
+                <label><input type="checkbox" id="optViewOnce"> View Once</label>
+              </div>
+            </div>
+            <button id="cancelAttachBtn" class="icon-btn">&times;</button>
+          </div>
+
+          <!-- Composer -->
+          <footer class="composer">
+            <div class="dropdown-wrap">
+              <button id="emojiBtn" class="icon-btn" title="Emoji">&#128578;</button>
+              <div id="emojiPicker" class="emoji-picker hidden"></div>
+            </div>
+            <div class="dropdown-wrap">
+              <button id="attachMenuBtn" class="icon-btn" title="Attach or Create">&#128206;</button>
+              <div id="attachMenu" class="dropdown upward hidden">
+                <button id="pickMediaBtn">&#128247; Photo / Video / Document / Audio</button>
+                <button id="openPollModalBtn">&#128202; Create Poll</button>
+                <button id="openLocationModalBtn">&#128205; Send Location</button>
+              </div>
+            </div>
+            <input id="mediaFileInput" type="file" hidden>
+            <textarea id="composerInput" rows="1" placeholder="Type a message (Enter to send, Shift+Enter for new line)"></textarea>
+            <button id="sendBtn" class="send-btn" title="Send">
+              <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+            </button>
+          </footer>
+        </div>
+      </main>
+
+      <!-- Info Drawer -->
+      <aside id="infoDrawer" class="info-drawer hidden">
+        <header class="drawer-header">
+          <strong>Chat Info</strong>
+          <button id="closeInfoDrawerBtn" class="icon-btn">&times;</button>
+        </header>
+        <div id="infoDrawerBody" class="drawer-body"></div>
+      </aside>
+    </section>
+
+    <!-- View 2: Bulk Messages -->
+    <section id="bulkView" class="bulk-view hidden">
+      <div class="bulk-grid">
+        <!-- Column 1: Recipients -->
+        <div class="bulk-card">
+          <div class="card-head">
+            <h2>1. Recipients (<span id="bulkCount">0</span>)</h2>
+            <button id="validateBulkBtn" class="btn btn-ghost small-btn" title="Check WhatsApp registration">Verify Numbers</button>
+          </div>
+
+          <div class="tab-bar" id="bulkSourceTabs">
+            <button class="tab active" data-source="chats">From Chats</button>
+            <button class="tab" data-source="paste">Paste Numbers</button>
+            <button class="tab" data-source="csv">Upload CSV</button>
+          </div>
+
+          <div id="bulkSourceChats" class="source-pane">
+            <div class="row gap-sm">
+              <input id="bulkChatFilter" type="search" placeholder="Filter chats…">
+              <button id="selectAllChatsBtn" class="btn btn-ghost small-btn">Select All</button>
+            </div>
+            <div id="bulkChatChecklist" class="checklist"></div>
+          </div>
+
+          <div id="bulkSourcePaste" class="source-pane hidden">
+            <p class="muted small">Enter one phone number per line, or <code>phone,name</code>:</p>
+            <textarea id="bulkPasteInput" rows="10" placeholder="919876543210,Rahul&#10;14155550123,Sarah"></textarea>
+            <button id="applyPasteBtn" class="btn btn-primary">Add to Recipients</button>
+          </div>
+
+          <div id="bulkSourceCsv" class="source-pane hidden">
+            <p class="muted small">Upload a CSV with a <code>phone</code> (or <code>number</code>) column and any extra columns like <code>name</code>, <code>order_id</code> for personalization.</p>
+            <input id="bulkCsvInput" type="file" accept=".csv,text/csv">
+            <div id="csvPreview" class="muted small"></div>
+          </div>
+
+          <div class="recipient-summary">
+            <div class="row between">
+              <strong>Selected Queue</strong>
+              <button id="clearRecipientsBtn" class="btn btn-danger-ghost small-btn">Clear</button>
+            </div>
+            <div id="selectedRecipientsList" class="mini-list"></div>
+          </div>
+        </div>
+
+        <!-- Column 2: Message & Campaign Runner -->
+        <div class="bulk-card">
+          <div class="card-head">
+            <h2>2. Compose &amp; Launch Bulk Campaign</h2>
+            <div class="row gap-sm">
+              <select id="templateSelect"><option value="">Load template…</option></select>
+              <button id="saveTemplateBtn" class="btn btn-ghost small-btn">Save Template</button>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label>Campaign Name</label>
+            <input id="bulkNameInput" type="text" placeholder="e.g. December Customer Update">
+          </div>
+
+          <div class="form-row">
+            <div class="row between">
+              <label>Message Template</label>
+              <div id="variableChips" class="var-chips">
+                <button type="button" class="chip small-chip" data-var="{{name}}">{{name}}</button>
+                <button type="button" class="chip small-chip" data-var="{{phone}}">{{phone}}</button>
+              </div>
+            </div>
+            <textarea id="bulkTemplateInput" rows="5" placeholder="Hi {{name}}, your update is ready!"></textarea>
+            <div id="bulkPreviewBox" class="preview-box muted small">Preview appears here…</div>
+          </div>
+
+          <div class="row gap-md wrap">
+            <div class="form-row flex-1">
+              <label>Optional Attachment</label>
+              <div class="row gap-sm">
+                <input id="bulkMediaInput" type="file">
+                <button id="clearBulkMediaBtn" class="btn btn-ghost small-btn hidden">Remove</button>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>Min Delay (s)</label>
+              <input id="bulkMinDelay" type="number" min="0" max="120" value="4">
+            </div>
+            <div class="form-row">
+              <label>Max Delay (s)</label>
+              <input id="bulkMaxDelay" type="number" min="0" max="180" value="8">
+            </div>
+            <div class="form-row">
+              <label>Pause every N</label>
+              <input id="bulkBatchSize" type="number" min="0" max="500" value="25">
+            </div>
+            <div class="form-row">
+              <label>Batch pause (s)</label>
+              <input id="bulkBatchPause" type="number" min="0" max="600" value="20">
+            </div>
+          </div>
+
+          <div class="row gap-sm campaign-controls">
+            <button id="startBulkBtn" class="btn btn-primary">Start Bulk Send</button>
+            <button id="pauseBulkBtn" class="btn btn-ghost hidden">Pause</button>
+            <button id="resumeBulkBtn" class="btn btn-primary hidden">Resume</button>
+            <button id="cancelBulkBtn" class="btn btn-danger-ghost hidden">Cancel</button>
+            <div class="spacer"></div>
+            <button id="exportBulkCsvBtn" class="btn btn-ghost hidden">Export CSV Report</button>
+          </div>
+
+          <!-- Live Campaign Progress & Blue Tick Tracker -->
+          <div id="bulkTracker" class="bulk-tracker hidden">
+            <div class="stats-grid">
+              <div class="stat-pill"><span>Total</span><strong id="stTotal">0</strong></div>
+              <div class="stat-pill"><span>Sent &#10003;</span><strong id="stSent">0</strong></div>
+              <div class="stat-pill"><span>Delivered &#10003;&#10003;</span><strong id="stDelivered">0</strong></div>
+              <div class="stat-pill blue"><span>Read (Blue Ticks) &#10003;&#10003;</span><strong id="stRead">0</strong></div>
+              <div class="stat-pill err"><span>Failed</span><strong id="stFailed">0</strong></div>
+            </div>
+            <div class="progress-wrap">
+              <div id="bulkProgressFill" class="progress-fill" style="width:0%"></div>
+            </div>
+            <div class="table-wrap">
+              <table class="bulk-table">
+                <thead>
+                  <tr><th>#</th><th>Recipient</th><th>Status</th><th>Ticks</th><th>Time</th><th>Details</th></tr>
+                </thead>
+                <tbody id="bulkTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Generic Modal Host -->
+  <div id="modalOverlay" class="modal-overlay hidden">
+    <div class="modal-card">
+      <header class="modal-head">
+        <strong id="modalTitle">Modal</strong>
+        <button id="closeModalBtn" class="icon-btn">&times;</button>
+      </header>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notice -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/public/app.js"></script>
+</body>
+</html>

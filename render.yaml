@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: whatsapp-web-tool
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_PASSWORD
+        generateValue: true
+      - key: DATA_DIR
+        value: /data
+    disk:
+      name: whatsapp-data
+      mountPath: /data
+      sizeGB: 2
