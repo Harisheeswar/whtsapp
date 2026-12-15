@@ -827,6 +827,10 @@ if (require.main === module) {
 
   const client = new Client({
     webVersionCache: { type: 'none' },
+    // The library's default claims Chrome 101 (2022). Current WhatsApp Web can
+    // stall or refuse such an old browser, so identify as a current Chrome.
+    userAgent: process.env.WA_USER_AGENT ||
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
     authTimeoutMs: AUTH_TIMEOUT_MS,
     authStrategy: new LocalAuth({ dataPath: profilePath }),
     puppeteer: puppeteerOpts
