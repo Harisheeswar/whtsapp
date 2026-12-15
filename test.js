@@ -421,6 +421,15 @@ async function runTests() {
       securedApp.server.close()
     }
 
+    // Blank delay boxes use the defaults; a blank CSV name falls back to the number
+    const texts = []
+    const paced = createBulkManager(client, { sendMessage: async m => { texts.push(m.text); return { id: 'x' } } }, { sleep: async () => {} })
+    const run = paced.startCampaign({ template: 'Hi {{name}}', minDelaySec: '', maxDelaySec: '', batchPauseSec: '',
+      recipients: [{ target: '919876543210', name: '919876543210', vars: { name: '' } }] })
+    assert.deepEqual([run.minDelayMs, run.maxDelayMs, run.batchPauseMs], [4000, 8000, 30000])
+    await new Promise(r => setTimeout(r, 20))
+    assert.deepEqual(texts, ['Hi 919876543210'])
+
     // Newer WhatsApp Web IDs use $1 instead of _serialized
     const newStyle = { getNumberId: async () => ({ $1: '919876543210@c.us' }) }
     assert.equal(await require('./core').resolveChatTarget(newStyle, '919876543210'), '919876543210@c.us')

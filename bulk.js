@@ -5,6 +5,12 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
+// An explicit 0 is respected; a blank or non-numeric value uses the default.
+function seconds(value, fallback) {
+  const n = value === '' || value === null || value === undefined ? NaN : Number(value)
+  return Number.isFinite(n) ? Math.max(0, n) : fallback
+}
+
 function randomBetween(minMs, maxMs) {
   const lo = Math.max(0, Number(minMs) || 0)
   const hi = Math.max(lo, Number(maxMs) || lo)
@@ -86,7 +92,8 @@ function createBulkManager(client, assistant, deps = {}) {
         const renderedText = interpolateTemplate(campaign.template, {
           name: item.name || item.target,
           phone: item.target,
-          ...(item.vars || {})
+          ...(item.vars || {}),
+          ...(item.vars?.name ? {} : { name: item.name || item.target })
         })
 
         const sent = await assistant.sendMessage({
@@ -184,8 +191,8 @@ function createBulkManager(client, assistant, deps = {}) {
       }
     })
 
-    const minDelayMs = Math.max(0, Number(payload.minDelaySec ?? 4) * 1000)
-    const maxDelayMs = Math.max(minDelayMs, Number(payload.maxDelaySec ?? 8) * 1000)
+    const minDelayMs = seconds(payload.minDelaySec, 4) * 1000
+    const maxDelayMs = Math.max(minDelayMs, seconds(payload.maxDelaySec, 8) * 1000)
 
     const campaign = {
       id,
@@ -197,7 +204,7 @@ function createBulkManager(client, assistant, deps = {}) {
       minDelayMs,
       maxDelayMs,
       batchSize: Math.max(0, Number(payload.batchSize ?? 0)),
-      batchPauseMs: Math.max(0, Number(payload.batchPauseSec ?? 30) * 1000),
+      batchPauseMs: seconds(payload.batchPauseSec, 30) * 1000,
       template,
       media: payload.media || null,
       items

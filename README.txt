@@ -29,7 +29,7 @@ Note: GitHub Pages only serves static files and cannot run Node.js + Chromium. P
 - Dockerfile includes Node 22 + Chromium and binds to 0.0.0.0:$PORT.
 - render.yaml is preconfigured for Render (with a persistent /data disk so WhatsApp stays logged in across restarts).
 - IMPORTANT: Set the APP_PASSWORD environment variable on your host! When APP_PASSWORD is set, the app displays a password unlock screen before anyone can access WhatsApp or the API.
-- Embed inside your main website using:
+- To embed in your main website, first add that site's address to "embedOrigins" in config.json, then use:
   <iframe src="https://YOUR-LIVE-DOMAIN/?embed=1" style="width:100%;height:720px;border:0;"></iframe>
 
 4. Security & Responsible Use

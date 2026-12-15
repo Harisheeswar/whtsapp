@@ -212,9 +212,11 @@ let chat,
   reply
 const pathFor = (c) => 'chats/' + enc(c.id)
 function scheduleRefresh() {
-  clearTimeout(refreshTimer)
+  // Do not restart a pending timer, or steady traffic postpones it forever.
+  if (refreshTimer) return
   refreshTimer = setTimeout(
     run(async () => {
+      refreshTimer = null
       if (ready) await Promise.all([loadChats(), loadMessages()])
     }),
     300,

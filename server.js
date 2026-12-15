@@ -249,9 +249,7 @@ function createAppServer(options = {}) {
 
   client.on('ready', async () => {
     phoneActive = false
-    let avatar = ''
-    const wid = client.info?.wid?._serialized || ''
-    if (wid) avatar = await assistant.getAvatar(wid).catch(() => '')
+    const wid = widId(client.info?.wid)
     updateState({
       status: 'Ready',
       phase: 'ready',
@@ -264,9 +262,12 @@ function createAppServer(options = {}) {
         name: client.info?.pushname || 'Me',
         phone: client.info?.wid?.user || '',
         platform: client.info?.platform || '',
-        avatar
+        avatar: ''
       }
     })
+    if (!wid) return
+    const avatar = await assistant.getAvatar(wid).catch(() => '')
+    if (avatar && state.phase === 'ready' && state.me) updateState({ me: { ...state.me, avatar } })
   })
 
   client.on('auth_failure', msg => {
