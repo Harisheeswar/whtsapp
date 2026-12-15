@@ -14,7 +14,17 @@ const escapeHtml = (value) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
-const callback = 'https://chatgpt.com/connector_platform_oauth_redirect'
+const providers = {
+  chatgpt: {
+    name: 'ChatGPT',
+    redirect: 'https://chatgpt.com/connector_platform_oauth_redirect',
+  },
+  claude: {
+    name: 'Claude',
+    redirect: 'https://claude.ai/api/mcp/auth_callback',
+  },
+}
+const methods = ['none', 'client_secret_post', 'client_secret_basic']
 const scope = 'whatsapp'
 const minute = 60000
 
@@ -66,18 +76,58 @@ function createMcp({ origin, password, assistant, account, match }) {
     drafts = cache(),
     forms = cache(),
     failures = cache()
-  // Public client registrations are bound to the one allowed redirect URI.
+  // Bind the provider and token authentication method to each signed registration.
   const clientKey = crypto
     .createHmac('sha256', password)
     .update('wa-mcp-registration-v1')
     .digest()
   const sign = (id) =>
     crypto.createHmac('sha256', clientKey).update(id).digest('base64url')
-  function validClient(id) {
+  function registration(id) {
+    if (!id) return null
+    const parts = id.split('.')
+    // Honor existing signed ChatGPT public registrations.
+    if (
+      parts.length === 2 &&
+      /^[\w-]{43}$/.test(parts[0]) &&
+      match(sign(parts[0]), parts[1])
+    )
+      return { ...providers.chatgpt, method: 'none' }
+    const [provider, method, nonce, sig] = parts
+    if (
+      parts.length !== 4 ||
+      !Object.hasOwn(providers, provider) ||
+      !methods.includes(method) ||
+      !/^[\w-]{43}$/.test(nonce) ||
+      !match(sign(parts.slice(0, 3).join('.')), sig)
+    )
+      return null
+    return { ...providers[provider], method }
+  }
+  function authenticate(req, q) {
+    let id = q.get('client_id'),
+      secret = q.get('client_secret')
+    let method = secret === null ? 'none' : 'client_secret_post'
+    if (req.headers.authorization) {
+      const basic = /^Basic ([a-zA-Z0-9+/]+=*)$/i.exec(
+        req.headers.authorization,
+      )
+      if (!basic || secret !== null) return null
+      const parts = Buffer.from(basic[1], 'base64').toString('utf8').split(':')
+      if (parts.length !== 2 || (id && id !== parts[0])) return null
+      ;[id, secret] = parts
+      method = 'client_secret_basic'
+    }
+    const record = registration(id)
+    if (!record || record.method !== method) return null
+    if (method !== 'none' && !match(sign('secret:' + id), secret)) return null
+    return id
+  }
+  function matchesResource(q, record) {
+    // Older Claude clients omit resource. This issuer serves only this MCP URL.
     return (
-      typeof id === 'string' &&
-      /^[\w-]{43}\.[\w-]{43}$/.test(id) &&
-      match(sign(id.slice(0, 43)), id.slice(44))
+      (!q.has('resource') && record?.name === 'Claude') ||
+      (q.getAll('resource').length === 1 && q.get('resource') === resource)
     )
   }
   function reset() {
@@ -149,7 +199,12 @@ function createMcp({ origin, password, assistant, account, match }) {
     const type = req.headers['content-type']?.split(';')[0].trim()
     const form = post && type === 'application/x-www-form-urlencoded'
     const source = req.headers.origin
-    if (source && source !== base && source !== 'https://chatgpt.com')
+    if (
+      source &&
+      source !== base &&
+      source !== 'https://chatgpt.com' &&
+      source !== 'https://claude.ai'
+    )
       return error(403)
     if (
       get &&
@@ -171,22 +226,34 @@ function createMcp({ origin, password, assistant, account, match }) {
         response_types_supported: ['code'],
         grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
-        token_endpoint_auth_methods_supported: ['none'],
+        token_endpoint_auth_methods_supported: methods,
         authorization_response_iss_parameter_supported: true,
       })
     if (post && path === '/oauth/register' && type === 'application/json') {
       const request = JSON.parse(await body(req))
-      if (
-        !Array.isArray(request.redirect_uris) ||
-        request.redirect_uris.length !== 1 ||
-        request.redirect_uris[0] !== callback
+      const uris = request.redirect_uris
+      const provider = Object.keys(providers).find(
+        (key) =>
+          Array.isArray(uris) &&
+          uris.length === 1 &&
+          uris[0] === providers[key].redirect,
       )
-        return error(400, 'invalid_redirect_uri')
-      const id = random()
+      if (!provider) return error(400, 'invalid_redirect_uri')
+      const method = request.token_endpoint_auth_method || 'none'
+      if (!methods.includes(method))
+        return error(400, 'invalid_client_metadata')
+      const prefix = [provider, method, random()].join('.')
+      const id = prefix + '.' + sign(prefix)
       return json(201, {
-        client_id: id + '.' + sign(id),
-        redirect_uris: [callback],
-        token_endpoint_auth_method: 'none',
+        client_id: id,
+        ...(method === 'none'
+          ? {}
+          : {
+              client_secret: sign('secret:' + id),
+              client_secret_expires_at: 0,
+            }),
+        redirect_uris: uris,
+        token_endpoint_auth_method: method,
         grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'],
         scope,
@@ -196,21 +263,24 @@ function createMcp({ origin, password, assistant, account, match }) {
       const q = url.searchParams
       const client = q.get('client_id'),
         challenge = q.get('code_challenge')
+      const record = registration(client)
       if (
-        !validClient(client) ||
-        q.get('redirect_uri') !== callback ||
+        !record ||
+        q.get('redirect_uri') !== record.redirect ||
         q.get('response_type') !== 'code' ||
         q.get('code_challenge_method') !== 'S256' ||
         !/^[-\w]{43}$/.test(challenge || '') ||
-        q.get('resource') !== resource ||
+        !matchesResource(q, record) ||
         (q.get('scope') && q.get('scope') !== scope)
       )
         return error()
       return page(
         res,
-        { client, challenge, state: q.get('state') },
-        'Connect ChatGPT',
-        '<p>Allow ChatGPT to read chats, contacts, messages and small attachments from the linked WhatsApp account. Sending a text requires another approval here.</p><p>Continue only if you started this connection. Access ends on server restart or after 7 days at most.</p>',
+        { client, challenge, state: q.get('state'), redirect: record.redirect },
+        'Connect ' + record.name,
+        '<p>Allow ' +
+          record.name +
+          ' to read chats, contacts, messages and small attachments from the linked WhatsApp account. Sending a text requires another approval here.</p><p>Continue only if you started this connection. Access ends on server restart or after 7 days at most.</p>',
       )
     }
     if (get && path === '/oauth/review') {
@@ -241,7 +311,7 @@ function createMcp({ origin, password, assistant, account, match }) {
       const details = forms.get(nonce)
       if (!details) return text(410, 'This request expired. Start again.')
       const redirect = (params) => {
-        const target = new URL(callback)
+        const target = new URL(details.redirect)
         for (const [k, v] of Object.entries({
           ...params,
           iss: base,
@@ -302,10 +372,11 @@ function createMcp({ origin, password, assistant, account, match }) {
     }
     if (form && path === '/oauth/token') {
       const q = new URLSearchParams(await body(req))
-      const client = q.get('client_id')
+      const client = authenticate(req, q)
+      const record = registration(client)
+      if (!record) return error(401, 'invalid_client')
       if (
-        !validClient(client) ||
-        q.get('resource') !== resource ||
+        !matchesResource(q, record) ||
         (q.get('scope') && q.get('scope') !== scope)
       )
         return error()
@@ -315,7 +386,7 @@ function createMcp({ origin, password, assistant, account, match }) {
         grant = codes.take(digest(q.get('code') || ''))
         if (
           !grant ||
-          q.get('redirect_uri') !== callback ||
+          q.get('redirect_uri') !== grant.redirect ||
           !/^[-.\w~]{43,128}$/.test(verifier) ||
           !match(digest(verifier), grant.challenge)
         )

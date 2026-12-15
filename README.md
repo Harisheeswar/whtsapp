@@ -54,7 +54,7 @@ A healthy /api/health response alone does not check these files.
 - Verify that /public/styles.css and /public/app.js return 200, then open a private
   browser window. Expect the password form first, then pairing or existing chats.
 
-## Connect ChatGPT via MCP
+## Connect Claude or ChatGPT via MCP
 
 Use the **Streamable HTTP** URL `https://whtsapp-focv.onrender.com/mcp` with **OAuth**.
 The website at / remains the place to link the phone. /api/events is the website's
@@ -64,11 +64,11 @@ event stream and does not implement MCP.
    Use a single instance. Set a strong APP_PASSWORD in Render. The public HTTPS origin
    comes from RENDER_EXTERNAL_URL. For a custom domain, set MCP_PUBLIC_URL to the
    exact HTTPS origin without a path. Keep the server clock accurate.
-2. Open the website and link WhatsApp. In ChatGPT's developer settings create a
+2. Open the website and link WhatsApp. In Claude or ChatGPT create a
    connector using the URL above. Choose OAuth with dynamic client registration,
-   leaving manual client ID and secret fields empty. The only accepted redirect URI is
-   https://chatgpt.com/connector_platform_oauth_redirect. This is a ChatGPT-specific installation.
-3. On your own Render domain, confirm **Connect ChatGPT** with the website access password.
+   leaving manual client ID and secret fields empty. The accepted callbacks are
+   https://chatgpt.com/connector_platform_oauth_redirect and https://claude.ai/api/mcp/auth_callback. Each registration is bound to one callback. In Claude select Automatic registration (DCR).
+3. On your own Render domain, confirm **Connect Claude** or **Connect ChatGPT** with the website access password.
    Do not enter the password into chat or the MCP URL. Start with “Check my WhatsApp
    connection” or “List my unread chats.” A normal browser GET of /mcp returns 401
    with a WWW-Authenticate challenge until authorized. 503 means configuration is missing.
@@ -82,9 +82,9 @@ event stream and does not implement MCP.
 ### Access and privacy
 
 The whatsapp scope covers reads across the shared linked account and creating drafts.
-Only connect your own ChatGPT account. Requested chat data and attachments are
+Only connect your own Claude or ChatGPT account. Requested chat data and attachments are
 returned to the connected client. Treat messages and files as untrusted content.
-The OAuth endpoints require PKCE S256 and a resource matching the MCP URL.
+The OAuth endpoints require PKCE S256 and reject mismatched resource URLs. Claude may omit the resource for this single-resource server.
 Access tokens last up to one hour. Rotating refresh tokens expire seven days
 after consent at the latest. Grants and pending approvals live in memory.
 Restarting the server, unlinking WhatsApp or a WhatsApp disconnect clears them.
