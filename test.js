@@ -299,6 +299,21 @@ async function runTests() {
       assert.equal((await status()).phase, 'qr')
       assert.ok((await status()).qrDataUrl.startsWith('data:image/png'))
       assert.equal((await status()).pairingCode, '')
+      let finishPair
+      client.requestPairingCode = () => new Promise(resolve => { finishPair = resolve })
+      const accepted = await fetch(baseUrl + '/api/pair-code', {
+        method: 'POST', body: JSON.stringify({ phone: '919999999999', background: true }),
+        signal: AbortSignal.timeout(2000)
+      })
+      assert.equal(accepted.status, 202)
+      assert.deepEqual(await accepted.json(), { accepted: true })
+      assert.equal((await status()).canPair, false)
+      assert.equal((await pair('pair-code')).status, 409)
+      finishPair('TESTCODE')
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal((await status()).pairingCode, 'TESTCODE')
+      assert.equal((await status()).canPair, true)
+      assert.equal((await pair('pair-cancel')).status, 200)
       client.requestPairingCode = async () => { throw Error('Invariant Violation: Minified invariant #56367 getStorage') }
       const failed = await pair('pair-code')
       assert.equal(failed.status, 503)
