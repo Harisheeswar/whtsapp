@@ -97,6 +97,28 @@ async function test() {
     assert.equal((await a.getChats({ filter: 'active' })).length, 1)
     assert.equal((await a.getMessages(chatId, 1, 1))[0].body, 'Hello')
     assert.equal((await a.searchMessages('Hello', chatId)).length, 1)
+    const lid = '123456789012345@lid'
+    const byId = async id => (await a.getChats()).find(c => c.id === id)
+    sock.ev.emit('messaging-history.set', {
+      chats: [{ id: lid, name: '123456789012345' }],
+      contacts: [{ id: lid }],
+      messages: [{ key: { remoteJid: lid, id: 'lid1' }, pushName: 'Nickname',
+        messageTimestamp: 20, message: { conversation: 'Not the contact name' } }],
+    })
+    assert.equal((await byId(lid)).name, 'Nickname')
+    sock.ev.emit('lid-mapping.update', { lid, pn: jid })
+    assert.equal((await byId(lid)).name, 'Test')
+    assert.equal((await byId(lid)).user, '987654321')
+    sock.ev.emit('contacts.update', [{ id: jid, name: 'Saved name' }])
+    sock.ev.emit('contacts.update', [{ id: jid, notify: 'Profile' }])
+    sock.ev.emit('messaging-history.set', {
+      lidPnMappings: [{ lid, pn: jid }],
+      contacts: [{ id: lid, name: 'Old history' }],
+    })
+    assert.equal((await byId(lid)).name, 'Saved name')
+    assert.equal((await client.getChatById(lid)).name, 'Saved name')
+    assert.equal((await client.getContactById(lid)).name, 'Saved name')
+    assert.equal((await byId(lid)).id, lid)
     for (let i = 0; i < 6000; i++)
       client.remember({
         key: { remoteJid: jid, id: String(i) },

@@ -349,6 +349,12 @@ async function loadChats() {
     'chats?filter=' + filter + '&search=' + enc(value('chatSearchInput')),
   )
   if (seq !== chatSeq) return
+  const selected = chats.find(c => c.id === chat?.id)
+  if (selected && selected.name !== chat.name) {
+    chat = selected
+    $('activeChatName').textContent = chat.name
+    avatar($('activeAvatar'), chat)
+  }
   for (const el of all('#chatList .avatar')) photos.unobserve(el)
   $('chatList').replaceChildren(
     ...chats.map((c) => {

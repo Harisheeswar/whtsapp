@@ -114,7 +114,7 @@ function serializeChat(chat) {
   const id = chat.id?._serialized || ''
   return {
     id,
-    user: chat.id?.user || id.split('@')[0] || '',
+    user: chat.number ?? (chat.id?.user || id.split('@')[0] || ''),
     name: chat.name || chat.id?.user || 'Unnamed',
     isGroup: Boolean(chat.isGroup),
     unreadCount: Number(chat.unreadCount) || 0,
@@ -400,7 +400,7 @@ function createAssistant(client, deps = {}) {
       .filter(c => c?.isWAContact && !c.isGroup && c.id?._serialized && !c.isMe)
       .map(c => ({
         id: c.id._serialized,
-        number: c.number || c.id.user || '',
+        number: c.number ?? (c.id.user || ''),
         name: c.name || c.pushname || c.number || 'Unnamed',
         pushname: c.pushname || '',
         isMyContact: Boolean(c.isMyContact),
