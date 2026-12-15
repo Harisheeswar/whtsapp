@@ -58,6 +58,9 @@ class SocketClient extends EventEmitter {
   resetCache() {
     this.chats = new Map()
     this.contacts = new Map()
+    this.aliases = new Map()
+    this.names = new Map()
+    this.nameRevision = 0
     this.rows = new Map()
     this.bytes = 0
     this.info = null
@@ -165,34 +168,36 @@ class SocketClient extends EventEmitter {
         }, delay)
       },
     )
-    const contacts = (items) => {
+    const contacts = (items, history = false) => {
       for (const c of items || []) {
         const id = local(c.id)
         if (!supported(id)) continue
-        const name =
-          c.name ||
-          c.notify ||
-          c.verifiedName ||
-          this.contacts.get(id)?.name ||
-          wid(id).user
+        this.linkIds(id, c.lid)
+        this.linkIds(id, c.phoneNumber)
+        this.noteName(id, c.name, history ? 3 : 5)
+        this.noteName(id, c.verifiedName, 2)
+        this.noteName(id, c.notify, 1)
         this.contacts.set(id, {
           id: wid(id),
-          name,
-          number: local(c.phoneNumber || id).split('@')[0],
           isWAContact: true,
           isGroup: id.endsWith('@g.us'),
           isMe: id === this.info?.wid._serialized,
         })
-        if (this.chats.has(id)) this.chats.get(id).name = name
       }
+      if (!history) this.emit('history')
     }
+    on('lid-mapping.update', ({ lid, pn }) => {
+      this.linkIds(lid, pn)
+      this.emit('history')
+    })
     const chats = (items) => {
       for (const c of items || []) {
         const id = local(c.id)
         if (!supported(id)) continue
         const chat = this.chat(id)
-        chat.name =
-          c.name || c.subject || this.contacts.get(id)?.name || chat.name
+        this.linkIds(id, c.pnJid)
+        this.linkIds(id, c.lidJid || c.accountLid)
+        this.noteName(id, c.subject || c.displayName || c.name, chat.isGroup ? 6 : 3)
         chat.timestamp = Math.max(
           chat.timestamp,
           Number(c.conversationTimestamp || 0),
@@ -213,7 +218,8 @@ class SocketClient extends EventEmitter {
     on('groups.update', chats)
     on('chats.delete', (ids) => ids.forEach((id) => this.drop(local(id), true)))
     on('messaging-history.set', (data) => {
-      contacts(data.contacts)
+      for (const { lid, pn } of data.lidPnMappings || []) this.linkIds(lid, pn)
+      contacts(data.contacts, true)
       chats(data.chats)
       // History batches can arrive newest first. Keep recent rows across batches.
       const compact = () => {
@@ -309,12 +315,37 @@ class SocketClient extends EventEmitter {
     await this.destroy()
     await this.initialize()
   }
+  // Resolve display metadata only. Never rewrite a chat's delivery address.
+  linkIds(a, b) {
+    if (!a || !b) return
+    const ids = [local(a), local(b)]
+    const lid = ids.find(id => /^\d+@lid$/.test(id))
+    const phone = ids.find(id => /^\d+@c\.us$/.test(id))
+    if (!lid || !phone) return
+    for (const id of [lid, phone]) this.aliases.delete(this.aliases.get(id))
+    this.aliases.set(lid, phone)
+    this.aliases.set(phone, lid)
+  }
+  noteName(id, value, rank, time = 0) {
+    const name = typeof value === 'string' && value.trim()
+    if (!name || name === id || (!id.endsWith('@g.us') && /^\+?[\d ()-]{7,}$/.test(name))) return
+    const previous = this.names.get(id)
+    if (!previous || rank > previous.rank || (rank === previous.rank && time >= previous.time))
+      this.names.set(id, { name, rank, time, revision: ++this.nameRevision })
+  }
+  display(id) {
+    const other = this.aliases.get(id)
+    const phone = id.endsWith('@lid') ? other : id
+    const number = phone?.split('@')[0] || ''
+    const best = [this.names.get(phone), this.names.get(id), this.names.get(other)]
+      .filter(Boolean).sort((a, b) => b.rank - a.rank || b.time - a.time || (a.rank === 5 ? b.revision - a.revision : 0))[0]
+    return { name: best?.name || number || 'Unknown contact', number }
+  }
   chat(id) {
     if (!supported(id)) throw Error('Invalid WhatsApp chat')
     if (!this.chats.has(id))
       this.chats.set(id, {
         id: wid(id),
-        name: this.contacts.get(id)?.name || wid(id).user,
         isGroup: id.endsWith('@g.us'),
         unreadCount: 0,
         timestamp: 0,
@@ -360,13 +391,10 @@ class SocketClient extends EventEmitter {
       chat.latest = key
       chat.timestamp = Math.max(chat.timestamp, stamp(row))
     }
-    if (
-      !chat.isGroup &&
-      !row.key.fromMe &&
-      row.pushName &&
-      !this.contacts.has(id)
-    )
-      chat.name = row.pushName
+    if (!chat.isGroup) {
+      this.linkIds(id, row.key.remoteJidAlt)
+      if (!row.key.fromMe) this.noteName(id, row.pushName, 1, stamp(row))
+    }
     if (!history) return this.wrap(row)
   }
   wrap(row) {
@@ -455,6 +483,7 @@ class SocketClient extends EventEmitter {
   async getChats() {
     return [...this.chats.values()].map((c) => ({
       ...c,
+      ...this.display(c.id._serialized),
       lastMessage: this.rows.has(c.latest)
         ? this.wrap(this.rows.get(c.latest).row)
         : null,
@@ -482,6 +511,7 @@ class SocketClient extends EventEmitter {
     }
     return {
       ...this.chat(id),
+      ...this.display(id),
       fetchPage: async (limit, offset) =>
         this.messages(id).slice(-limit - offset, offset ? -offset : undefined).map(r => this.wrap(r)),
       fetchMessages: async ({ limit }) =>
@@ -496,10 +526,11 @@ class SocketClient extends EventEmitter {
     }
   }
   async getContacts() {
-    return [...this.contacts.values()]
+    return [...this.contacts.values()].map(c => ({ ...c, ...this.display(c.id._serialized) }))
   }
   async getContactById(id) {
-    return this.contacts.get(id)
+    const c = this.contacts.get(id) || this.contacts.get(this.aliases.get(id))
+    return c && { ...c, id: wid(id), ...this.display(id) }
   }
   async getMessageById(id) {
     const item = this.rows.get(id)
