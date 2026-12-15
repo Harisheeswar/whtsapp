@@ -269,6 +269,32 @@ async function runTests() {
       assert.equal(closes, 1)
       release()
 
+      await new Promise(resolve => setImmediate(resolve))
+      const lifecycle = []
+      client.destroy = async () => { lifecycle.push('close') }
+      client.initialize = async () => {
+        lifecycle.push('start')
+        if (lifecycle.length === 2) throw Error('Waiting failed: 30000ms exceeded')
+        client.emit('qr', 'test-qr')
+      }
+      assert.equal(app.startClient(true), true)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(lifecycle, ['close', 'start', 'close', 'start'])
+      const status = async () => (await fetch(baseUrl + '/api/status')).json()
+      assert.equal((await status()).phase, 'qr')
+      assert.equal((await status()).lastError, '')
+
+      let attempts = 0
+      client.initialize = async () => { attempts++; throw 'auth timeout' }
+      assert.equal(app.startClient(true), true)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(attempts, 2)
+      assert.equal((await status()).phase, 'auth_failure')
+      assert.match((await status()).lastError, /Restart/)
+      client.initialize = async () => { client.emit('authenticated') }
+      assert.equal(app.startClient(true), true)
+      await new Promise(resolve => setImmediate(resolve))
+
       // Before ready, /api/chats returns 400
       const notReadyRes = await fetch(baseUrl + '/api/chats')
       assert.equal(notReadyRes.status, 400)

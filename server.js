@@ -60,6 +60,13 @@ function timingSafeMatch(a, b) {
   return crypto.timingSafeEqual(bufA, bufB)
 }
 
+const AUTH_TIMEOUT_MS = 120000
+
+function startupTimedOut(err) {
+  return err?.name === 'TimeoutError' ||
+    /^(auth timeout|ready timeout|Waiting failed: [0-9]+ms exceeded)$/i.test(String(err?.message || err))
+}
+
 function createAppServer(options = {}) {
   const store = options.store || createStore(options.dataDir)
   const port = Number(options.port ?? process.env.PORT ?? 38761)
@@ -105,10 +112,27 @@ function createAppServer(options = {}) {
     pendingStart = Promise.resolve().then(async () => {
       if (restart) await client.destroy()
       else if (options.prepareProfile) options.prepareProfile()
-      if (!stopping) await client.initialize()
+      if (stopping) return
+      try {
+        await client.initialize()
+      } catch (err) {
+        // Never recycle a browser that has already entered pairing or connected.
+        if (stopping || state.phase === 'ready') return
+        if (!startupTimedOut(err) || state.phase !== 'starting') throw err
+        updateState({ status: 'WhatsApp took too long to load. Retrying once…' })
+        await client.destroy()
+        if (stopping) return
+        updateState({ phase: 'starting', status: 'Retrying WhatsApp startup (2 of 2)…',
+          lastError: '', loadingPercent: null, loadingMessage: '' })
+        await client.initialize()
+      }
     }).catch(err => {
+      if (stopping || state.phase === 'ready') return
       updateState({ phase: 'auth_failure', status: 'WhatsApp startup failed',
-        lastError: err.message || 'Could not initialize WhatsApp' })
+        lastError: startupTimedOut(err)
+          ? 'WhatsApp Web did not finish loading. Click Restart or check the Render logs.'
+          : String(err?.message || err || 'Could not initialize WhatsApp') })
+      console.error('WhatsApp startup failed:', err?.name || 'Error', err?.message || err)
     }).finally(() => { pendingStart = null })
     return true
   }
@@ -711,6 +735,7 @@ if (require.main === module) {
 
   const puppeteerOpts = {
     headless: true,
+    timeout: AUTH_TIMEOUT_MS,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
   }
   if (process.env.PUPPETEER_EXECUTABLE_PATH) {
@@ -718,6 +743,7 @@ if (require.main === module) {
   }
 
   const client = new Client({
+    authTimeoutMs: AUTH_TIMEOUT_MS,
     authStrategy: new LocalAuth({ dataPath: profilePath }),
     puppeteer: puppeteerOpts
   })
