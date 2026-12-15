@@ -61,6 +61,9 @@ class SocketClient extends EventEmitter {
     this.aliases = new Map()
     this.names = new Map()
     this.nameRevision = 0
+    this.history?.close()
+    this.history = new (require('./history'))()
+    this.requests = new Map()
     this.rows = new Map()
     this.bytes = 0
     this.info = null
@@ -99,7 +102,7 @@ class SocketClient extends EventEmitter {
       emitOwnEvents: false,
       connectTimeoutMs: 45000,
       defaultQueryTimeoutMs: 45000,
-      getMessage: async (key) => this.rows.get(ref(key))?.row.message,
+      getMessage: async (key) => this.history.get(ref(key))?.message,
     }))
     const on = (name, handler) =>
       sock.ev.on(name, (data) => {
@@ -217,19 +220,19 @@ class SocketClient extends EventEmitter {
     on('groups.upsert', chats)
     on('groups.update', chats)
     on('chats.delete', (ids) => ids.forEach((id) => this.drop(local(id), true)))
+    // History batches can arrive newest first. Keep recent rows across batches.
+    const compact = () => {
+      const latest = new Set([...this.chats.values()].map(chat => chat.latest))
+      this.rows = new Map([...this.rows].sort((a, b) =>
+        Number(latest.has(a[0])) - Number(latest.has(b[0])) ||
+        stamp(a[1].row) - stamp(b[1].row)
+      ))
+      this.trimRows()
+    }
     on('messaging-history.set', (data) => {
       for (const { lid, pn } of data.lidPnMappings || []) this.linkIds(lid, pn)
       contacts(data.contacts, true)
       chats(data.chats)
-      // History batches can arrive newest first. Keep recent rows across batches.
-      const compact = () => {
-        const latest = new Set([...this.chats.values()].map(chat => chat.latest))
-        this.rows = new Map([...this.rows].sort((a, b) =>
-          Number(latest.has(a[0])) - Number(latest.has(b[0])) ||
-          stamp(a[1].row) - stamp(b[1].row)
-        ))
-        this.trimRows()
-      }
       for (const row of data.messages || []) {
         this.remember(row, true)
         if (this.rows.size >= 6000 || this.bytes > 16 * 1024 * 1024) compact()
@@ -239,14 +242,18 @@ class SocketClient extends EventEmitter {
     })
     on('messages.upsert', ({ messages, type }) => {
       for (const row of messages) {
-        const msg = this.remember(row)
+        const msg = this.remember(row, type === 'append')
         if (msg && type === 'notify') this.emit('message_create', msg)
+      }
+      if (type === 'append') {
+        compact()
+        this.emit('history')
       }
     })
     on('messages.update', (updates) => {
       for (const { key, update } of updates) {
-        const item = this.rows.get(ref(key))
-        if (!item) continue
+        const item = this.rows.get(ref(key)) || { row: this.history.get(ref(key)) }
+        if (!item.row) continue
         if (update.message === null) {
           this.forget(ref(key))
           this.emit('message_revoke_everyone', this.wrap(item.row))
@@ -254,6 +261,7 @@ class SocketClient extends EventEmitter {
         }
         if (update.status != null) {
           item.row.status = update.status
+          this.history.put(ref(key), local(key.remoteJid), item.row, false)
           const msg = this.wrap(item.row)
           this.emit('message_ack', msg, msg.ack)
         }
@@ -352,22 +360,25 @@ class SocketClient extends EventEmitter {
       })
     return this.chats.get(id)
   }
-  forget(key) {
+  forget(key, evict = false) {
+    if (!evict) this.history.remove(key)
     const item = this.rows.get(key)
     if (!item) return
     this.bytes -= item.size
     this.rows.delete(key)
     const chat = this.chats.get(local(item.row.key.remoteJid))
-    if (chat?.latest === key) chat.latest = null
+    if (!evict && chat?.latest === key) chat.latest = null
   }
   drop(id, remove = false) {
+    this.history.drop(id)
+    this.requests.delete(id)
     for (const [key, { row }] of this.rows)
       if (local(row.key.remoteJid) === id) this.forget(key)
     if (remove) this.chats.delete(id)
   }
   trimRows() {
     while (this.rows.size > 5000 || this.bytes > 12 * 1024 * 1024)
-      this.forget(this.rows.keys().next().value)
+      this.forget(this.rows.keys().next().value, true)
   }
   remember(row, history = false) {
     const id = local(row?.key?.remoteJid)
@@ -381,13 +392,13 @@ class SocketClient extends EventEmitter {
     const key = ref(row.key),
       chat = this.chat(id)
     const size = Buffer.byteLength(JSON.stringify(row))
-    if (size > 1024 * 1024) return
-    this.forget(key)
+    if (!this.history.put(key, id, row, history)) return
+    this.forget(key, true)
     this.rows.set(key, { row, size })
     this.bytes += size
     if (!history) this.trimRows()
-    const latest = this.rows.get(chat.latest)
-    if (!latest || stamp(row) >= stamp(latest.row)) {
+    if (!chat.latest || stamp(row) >= chat.latestTime) {
+      chat.latestTime = stamp(row)
       chat.latest = key
       chat.timestamp = Math.max(chat.timestamp, stamp(row))
     }
@@ -481,13 +492,14 @@ class SocketClient extends EventEmitter {
     }
   }
   async getChats() {
-    return [...this.chats.values()].map((c) => ({
+    return [...this.chats.values()].map((c) => {
+      const latest = c.latest && (this.rows.get(c.latest)?.row || this.history.get(c.latest))
+      return {
       ...c,
       ...this.display(c.id._serialized),
-      lastMessage: this.rows.has(c.latest)
-        ? this.wrap(this.rows.get(c.latest).row)
-        : null,
-    }))
+      lastMessage: latest ? this.wrap(latest) : null,
+      }
+    })
   }
   messages(id) {
     return [...this.rows.values()]
@@ -513,7 +525,7 @@ class SocketClient extends EventEmitter {
       ...this.chat(id),
       ...this.display(id),
       fetchPage: async (limit, offset) =>
-        this.messages(id).slice(-limit - offset, offset ? -offset : undefined).map(r => this.wrap(r)),
+        this.history.page(id, limit, offset).map(r => this.wrap(r)),
       fetchMessages: async ({ limit }) =>
         this.messages(id)
           .slice(-limit)
@@ -533,15 +545,57 @@ class SocketClient extends EventEmitter {
     return c && { ...c, id: wid(id), ...this.display(id) }
   }
   async getMessageById(id) {
-    const item = this.rows.get(id)
-    return item ? this.wrap(item.row) : null
+    const row = this.history.get(id)
+    return row ? this.wrap(row) : null
   }
   async searchMessages(q, { chatId, limit }) {
-    return this.messages(chatId)
-      .reverse()
-      .map((r) => this.wrap(r))
-      .filter((m) => m.body.toLowerCase().includes(q.toLowerCase()))
-      .slice(0, limit)
+    const results = []
+    const needle = q.toLowerCase()
+    for (const row of this.history.scan(chatId)) {
+      const msg = this.wrap(row)
+      if (msg.body.toLowerCase().includes(needle)) results.push(msg)
+      if (results.length >= limit) break
+    }
+    return results
+  }
+  async older(id, before, remaining = 100) {
+    const history = this.history
+    const oldest = history.oldest(id)
+    if (!oldest || !stamp(oldest)) return { status: 'no_anchor', complete: false }
+    const result = { oldest: stamp(oldest), count: history.count.get(id).n, complete: false }
+    if (before && stamp(oldest) < before) return { ...result, status: 'reached_date' }
+    const previous = this.requests.get(id)
+    if (previous && previous.until > Date.now() && previous.anchor === ref(oldest.key))
+      return { ...result, status: 'waiting', retryAfterSeconds: Math.ceil((previous.until - Date.now()) / 1000) }
+    if (!this.sock || !this.info) throw Error('Link the phone first')
+    this.requests.set(id, { anchor: ref(oldest.key), until: Date.now() + 30000 })
+    const request = this.requests.get(id)
+    const generation = this.generation
+    try {
+      await this.sock.fetchMessageHistory(50, oldest.key, stamp(oldest) * 1000)
+    } catch {
+      if (this.history === history) this.requests.delete(id)
+      return { ...result, status: 'request_failed' }
+    }
+    if (remaining > 1) {
+      const check = () => {
+        if (this.generation !== generation || this.history !== history || this.requests.get(id) !== request) return
+        const first = history.oldest(id)
+        if (!first || stamp(first) < before) return
+        if (stamp(first) < result.oldest) {
+          this.older(id, before, remaining - 1).catch(() => this.emit('history'))
+        } else if (Date.now() < request.until) {
+          setTimeout(check, 5000).unref()
+        }
+      }
+      setTimeout(check, 5000).unref()
+    }
+    return { ...result, status: 'requested', retryAfterSeconds: 5 }
+  }
+  async datePage(id, start, end, limit, offset) {
+    const first = this.history.oldest(id)
+    return { oldest: first ? stamp(first) : null,
+      rows: this.history.page(id, limit, offset, start, end).map(row => this.wrap(row)) }
   }
   async getNumberId(phone) {
     const found = (await this.sock.onWhatsApp(phone))?.find((r) => r.exists)
@@ -570,7 +624,7 @@ class SocketClient extends EventEmitter {
       }
     }
     const sent = await this.sock.sendMessage(jid, content, {
-      quoted: this.rows.get(opts.quotedMessageId)?.row,
+      quoted: opts.quotedMessageId && this.history.get(opts.quotedMessageId),
     })
     if (!sent) throw Error('WhatsApp did not confirm the message')
     const msg = this.remember(sent)

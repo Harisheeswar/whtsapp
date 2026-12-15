@@ -212,7 +212,7 @@ async function test() {
       }),
     )
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 9)
+    assert.equal(tools.length, 11)
     const direct = tools.find(t => t.name === 'send_message')
     assert.equal(direct.annotations.readOnlyHint, false)
     assert.equal(direct.annotations.idempotentHint, false)
@@ -222,6 +222,13 @@ async function test() {
     const payload = { chatId, text: 'Test direct send' }
     assert.equal((await call('send_message', payload)).isError, true)
     app.setStateForTest({ phase: 'ready', me: { id: 'owner' } })
+    const args = { chatId, date: '2026-07-01' }
+    app.assistant.readDay = async (id, date) => ({ id, date, messages: [] })
+    app.assistant.requestOlder = async (id, date) => ({ id, date })
+    for (const name of ['request_older_messages', 'read_messages_by_date']) {
+      const response = await call(name, args)
+      assert.equal(JSON.parse(response.content[0].text).date, args.date)
+    }
     app.assistant.getAvatar = async id => id === chatId ? 'https://example.test/photo' : ''
     const photo = await call('get_profile_picture', { chatId })
     assert.equal(JSON.parse(photo.content[0].text).url, 'https://example.test/photo')

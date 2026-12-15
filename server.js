@@ -715,6 +715,8 @@ function createAppServer(options = {}) {
         requireReady()
         const chatId = decodeURIComponent(chatMatch[1])
         const sub = chatMatch[2] || ''
+        if (req.method === 'POST' && sub === 'older')
+          return sendJson(res, 200, await assistant.requestOlder(chatId))
         if (req.method === 'GET' && sub === 'messages') {
           const limit = Number(url.searchParams.get('limit')) || 40
           return sendJson(res, 200, await assistant.getMessages(chatId, limit, url.searchParams.get('offset')))
