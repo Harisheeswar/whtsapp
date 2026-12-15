@@ -13,6 +13,7 @@ let toastTimer,
   stream,
   ready = false,
   phoneMode = false,
+  switching = false,
   lastState
 function toast(message) {
   $('toast').textContent = message
@@ -108,6 +109,7 @@ $('loginForm').onsubmit = async (e) => {
     button.disabled = false
   }
 }
+let lastPairPhase
 function renderState(state) {
   lastState = state
   const wasReady = ready
@@ -125,7 +127,13 @@ function renderState(state) {
     scheduleRefresh()
     return
   }
-  $('authStatusText').textContent = state.lastError || state.status
+  if (state.phase === 'pairing') phoneMode = true
+  if (state.phase !== 'pairing' && (state.phase !== 'qr' || lastPairPhase === 'pairing')) phoneMode = false
+  lastPairPhase = state.phase
+  $('requestPairBtn').disabled = switching || !state.canPair
+  $('togglePairModeBtn').disabled = switching || !state.canPair
+  $('authStatusText').textContent = state.lastError ||
+    (phoneMode && state.phase === 'qr' ? 'Enter your phone number with the country code.' : state.status)
   show('loadingBarWrap', state.phase === 'loading')
   $('loadingBarFill').style.width = Number(state.loadingPercent) + '%'
   show('qrBox', !phoneMode && !!state.qrDataUrl)
@@ -138,19 +146,28 @@ function renderState(state) {
   $('pairCodeDisplay').textContent = state.pairingCode || ''
   show('pairCodeDisplay', !!state.pairingCode)
 }
-click('togglePairModeBtn', () => {
+async function switchPairing(path, body) {
+  switching = true
+  renderState(lastState)
+  try {
+    await api(path, body)
+  } finally {
+    switching = false
+    renderState(lastState)
+    renderState(await api('status'))
+  }
+}
+click('togglePairModeBtn', async () => {
+  if (lastState.phase === 'pairing') {
+    await switchPairing('pair-cancel', {})
+    return
+  }
   phoneMode = !phoneMode
   renderState(lastState)
 })
-click('requestPairBtn', async () => {
-  $('requestPairBtn').disabled = true
-  try {
-    const { code } = await api('pair-code', { phone: value('pairPhoneInput') })
-    renderState({ ...lastState, pairingCode: code })
-  } finally {
-    $('requestPairBtn').disabled = false
-  }
-})
+click('requestPairBtn', () =>
+  switchPairing('pair-code', { phone: value('pairPhoneInput') }),
+)
 click('restartBtn', () => api('restart', {}))
 click('stopAuthBtn', async () => {
   if (confirm('Stop this helper for all connected browsers?')) {
