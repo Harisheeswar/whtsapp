@@ -819,10 +819,7 @@ if (require.main === module) {
   const puppeteerOpts = {
     headless: true,
     timeout: AUTH_TIMEOUT_MS,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
-      // Skip browser features a headless server never uses, to start sooner
-      '--no-first-run', '--no-default-browser-check', '--no-zygote', '--disable-gpu',
-      '--disable-extensions', '--disable-background-networking']
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
   }
   if (process.env.PUPPETEER_EXECUTABLE_PATH) {
     puppeteerOpts.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH
