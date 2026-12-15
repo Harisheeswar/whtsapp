@@ -169,6 +169,9 @@ function createAppServer(options = {}) {
   }
 
   function updateState(patch) {
+    if (patch.phase && patch.phase !== state.phase && process.env.RENDER === 'true') {
+      console.log('WhatsApp phase:', patch.phase, 'Node RSS MiB:', Math.round(process.memoryUsage().rss / 1048576))
+    }
     Object.assign(state, patch)
     emitState().catch(() => {})
   }
@@ -186,7 +189,7 @@ function createAppServer(options = {}) {
     return {
       status: current.status,
       phase: current.phase,
-      canPair: !pendingStart && !stopping && ['qr', 'pairing'].includes(current.phase),
+      canPair: !pairBusy && !pendingStart && !stopping && ['qr', 'pairing'].includes(current.phase),
       qrDataUrl,
       pairingCode: current.pairingCode,
       loadingPercent: current.loadingPercent,
@@ -245,11 +248,9 @@ function createAppServer(options = {}) {
     })
   })
 
-  client.on('ready', async () => {
+  client.on('ready', () => {
     phoneActive = false
-    let avatar = ''
     const wid = client.info?.wid?._serialized || ''
-    if (wid) avatar = await assistant.getAvatar(wid).catch(() => '')
     updateState({
       status: 'Ready',
       phase: 'ready',
@@ -262,7 +263,7 @@ function createAppServer(options = {}) {
         name: client.info?.pushname || 'Me',
         phone: client.info?.wid?.user || '',
         platform: client.info?.platform || '',
-        avatar
+        avatar: ''
       }
     })
   })
@@ -542,23 +543,39 @@ function createAppServer(options = {}) {
           return sendJson(res, 400, { error: 'Enter 8 to 15 digits including your country code.' })
         }
         if (cancel && !phoneActive) return sendJson(res, 200, { ok: true })
+        // The website can receive codes through status/events. Keep the original
+        // synchronous response for callers that do not request background pairing.
+        const background = body.background === true
+        if (background) sendJson(res, 202, { accepted: true })
+        const reply = (status, data) => {
+          if (!background) sendJson(res, status, data)
+        }
         pairBusy = true
+        let timer
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('Pairing deadline exceeded')), 90000)
+        })
         try {
           if (cancel) {
             phoneActive = false
             updateState({ phase: 'starting', qr: '', pairingCode: '', status: 'Getting a fresh QR code…' })
-            await client.cancelPairingCode()
-            return sendJson(res, 200, { ok: true })
+            await Promise.race([client.cancelPairingCode(), timeout])
+            return reply(200, { ok: true })
           }
           phoneActive = true
           updateState({ phase: 'pairing', qr: '', pairingCode: '', status: 'Requesting a phone code…' })
-          const code = await client.requestPairingCode(phone, true)
-          if (!phoneActive || state.phase !== 'pairing') return sendJson(res, 409, { error: 'Pairing state changed.' })
+          const code = await Promise.race([client.requestPairingCode(phone, true), timeout])
+          if (!phoneActive || state.phase !== 'pairing') return reply(409, { error: 'Pairing state changed.' })
           if (!code) throw Error('Empty code')
           updateState({ pairingCode: code, status: 'Enter this code in WhatsApp on your phone.' })
-          return sendJson(res, 200, { code })
+          return reply(200, { code })
         } catch (err) {
           phoneActive = false
+          if (background && ['starting', 'pairing'].includes(state.phase)) {
+            emit('pair_error', { message: storageFailure(err)
+              ? 'WhatsApp storage was not ready. Wait for a fresh QR code.'
+              : 'Pairing failed. Wait for the new QR code before trying again.' })
+          }
           if (['starting','pairing'].includes(state.phase)) {
             // The library starts a recurring phone-code timer even if the first request fails.
             // Dispose of that browser before resuming QR mode. Never remove LocalAuth data.
@@ -567,9 +584,11 @@ function createAppServer(options = {}) {
           }
           const error = storageFailure(err) ? 'WhatsApp storage was not ready. Wait for the new QR code.' :
             'Could not switch pairing mode. Wait for a fresh QR code and try again.'
-          return sendJson(res, 503, { error })
+          return reply(503, { error })
         } finally {
+          clearTimeout(timer)
           pairBusy = false
+          if (['qr', 'pairing'].includes(state.phase)) emitState().catch(() => {})
         }
       }
 
