@@ -11,6 +11,15 @@ function safeGet(fn, fallback = null) {
 }
 
 /**
+ * Reads a WhatsApp ID. Newer WhatsApp Web builds name the field $1 instead of
+ * _serialized, and some library results pass it through unchanged.
+ */
+function widId(id) {
+  if (typeof id === 'string') return id
+  return id?._serialized || id?.$1 || (id?.user && id?.server ? id.user + '@' + id.server : '')
+}
+
+/**
  * Normalizes a phone string into digits-only suitable for WhatsApp JID lookup.
  */
 function normalizePhoneDigits(rawPhone, defaultCountryCode = '') {
@@ -39,8 +48,9 @@ async function resolveChatTarget(client, target, defaultCountryCode = '') {
   if (!digits || digits.length < 6) throw Error('Invalid phone number: ' + raw)
   if (typeof client.getNumberId === 'function') {
     const info = await client.getNumberId(digits)
-    if (!info?._serialized) throw Error('Number is not registered on WhatsApp: ' + raw)
-    return info._serialized
+    const id = widId(info)
+    if (!id) throw Error('Number is not registered on WhatsApp: ' + raw)
+    return id
   }
   return digits + '@c.us'
 }
@@ -288,9 +298,9 @@ function createAssistant(client, deps = {}) {
     const info = await msg.getInfo()
     return {
       ack: typeof msg.ack === 'number' ? msg.ack : null,
-      delivery: (info?.delivery || []).map(x => ({ id: x.id?._serialized || String(x.id), t: x.t })),
-      read: (info?.read || []).map(x => ({ id: x.id?._serialized || String(x.id), t: x.t })),
-      played: (info?.played || []).map(x => ({ id: x.id?._serialized || String(x.id), t: x.t })),
+      delivery: (info?.delivery || []).map(x => ({ id: widId(x.id), t: x.t })),
+      read: (info?.read || []).map(x => ({ id: widId(x.id), t: x.t })),
+      played: (info?.played || []).map(x => ({ id: widId(x.id), t: x.t })),
       deliveryRemaining: info?.deliveryRemaining ?? 0,
       readRemaining: info?.readRemaining ?? 0,
       playedRemaining: info?.playedRemaining ?? 0
@@ -389,9 +399,9 @@ function createAssistant(client, deps = {}) {
         results.push({
           phone: raw,
           digits,
-          valid: Boolean(wid?._serialized),
-          chatId: wid?._serialized || null,
-          reason: wid?._serialized ? 'Registered' : 'Not on WhatsApp'
+          valid: Boolean(widId(wid)),
+          chatId: widId(wid) || null,
+          reason: widId(wid) ? 'Registered' : 'Not on WhatsApp'
         })
       } catch (err) {
         results.push({ phone: raw, digits, valid: false, reason: err.message || 'Lookup failed' })
@@ -499,6 +509,7 @@ function createAssistant(client, deps = {}) {
 
 module.exports = {
   createAssistant,
+  widId,
   normalizePhoneDigits,
   resolveChatTarget,
   interpolateTemplate,

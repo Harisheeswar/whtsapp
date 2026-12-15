@@ -157,7 +157,7 @@ async function runTests() {
       assert.equal(recoverRenderLock(session, proc), false)
     }
     const store = createStore(tmpDir)
-    assert.equal(store.getConfig().allowAnyEmbed, true)
+    assert.equal(store.getConfig().allowAnyEmbed, false)
     const updatedCfg = store.updateConfig({ defaultCountryCode: '+91', allowAnyEmbed: false, embedOrigins: ['https://mysite.com'] })
     assert.equal(updatedCfg.defaultCountryCode, '91')
     assert.equal(updatedCfg.allowAnyEmbed, false)
@@ -401,9 +401,29 @@ async function runTests() {
         headers: { Cookie: cookiePair }
       })
       assert.equal(authedStatus.status, 200)
+
+      // Another website must not be able to use a logged-in session
+      const crossSite = await fetch(secBase + '/api/config', {
+        method: 'POST',
+        headers: { Cookie: cookiePair, Origin: 'https://evil.example', 'Content-Type': 'text/plain' },
+        body: '{"theme":"dark"}'
+      })
+      assert.equal(crossSite.status, 403)
+      const sameSite = await fetch(secBase + '/api/status', { headers: { Cookie: cookiePair, Origin: secBase } })
+      assert.equal(sameSite.status, 200)
+
+      const attempts = []
+      for (let i = 0; i < 7; i++) {
+        attempts.push((await fetch(secBase + '/api/auth/login', { method: 'POST', body: '{"password":"wrong"}' })).status)
+      }
+      assert.equal(attempts.at(-1), 429)
     } finally {
       securedApp.server.close()
     }
+
+    // Newer WhatsApp Web IDs use $1 instead of _serialized
+    const newStyle = { getNumberId: async () => ({ $1: '919876543210@c.us' }) }
+    assert.equal(await require('./core').resolveChatTarget(newStyle, '919876543210'), '919876543210@c.us')
 
     console.log('All WhatsApp Helper tests passed!')
   } finally {

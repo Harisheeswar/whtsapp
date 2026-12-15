@@ -2,7 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const DEFAULT_CONFIG = {
-  allowAnyEmbed: true,
+  allowAnyEmbed: false,
   embedOrigins: ['http://127.0.0.1:38761', 'http://localhost:3000'],
   autoMarkSeen: true,
   defaultCountryCode: '',

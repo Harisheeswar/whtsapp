@@ -4,7 +4,7 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const QR = require('qrcode')
 const { createStore } = require('./store')
-const { createAssistant } = require('./core')
+const { createAssistant, widId } = require('./core')
 const { createBulkManager } = require('./bulk')
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024 // 25 MB for media attachments
@@ -330,7 +330,7 @@ function createAppServer(options = {}) {
 
   client.on('message_reaction', reaction => {
     emit('message_reaction', {
-      msgId: reaction?.msgId?._serialized || '',
+      msgId: widId(reaction?.msgId),
       chatId: reaction?.msgId?.remote || '',
       reaction: reaction?.reaction || '',
       senderId: reaction?.senderId || ''
@@ -382,6 +382,16 @@ function createAppServer(options = {}) {
     return false
   }
 
+  // Browsers attach Origin to cross-site requests. allowAnyEmbed only controls
+  // framing; it never lets another site call the API.
+  function originAllowed(req, cfg) {
+    const origin = req.headers.origin
+    if (!origin || cfg.embedOrigins.includes(origin)) return true
+    try { return new URL(origin).host === req.headers.host } catch { return false }
+  }
+
+  const loginFailures = new Map() // ip -> { count, until }
+
   function applyHeaders(req, res) {
     const cfg = store.getConfig()
     res.setHeader('Cache-Control', 'no-store')
@@ -397,9 +407,7 @@ function createAppServer(options = {}) {
 
     const origin = req.headers.origin
     if (origin) {
-      const proto = req.headers['x-forwarded-proto'] === 'https' || req.socket?.encrypted ? 'https' : 'http'
-      const allowed = cfg.allowAnyEmbed || cfg.embedOrigins.includes(origin) || origin === `${proto}://${req.headers.host}`
-      if (allowed) {
+      if (originAllowed(req, cfg)) {
         res.setHeader('Access-Control-Allow-Origin', origin)
         res.setHeader('Access-Control-Allow-Credentials', 'true')
         res.setHeader('Vary', 'Origin')
@@ -438,6 +446,7 @@ function createAppServer(options = {}) {
       return res.end()
     }
     applyHeaders(req, res)
+    if (!originAllowed(req, store.getConfig())) return sendJson(res, 403, { error: 'Origin not allowed' })
     if (req.method === 'OPTIONS') return res.writeHead(204).end()
 
     try {
@@ -474,7 +483,15 @@ function createAppServer(options = {}) {
       if (req.method === 'POST' && pathname === '/api/auth/login') {
         if (!appPassword) return sendJson(res, 200, { ok: true })
         const body = await readJsonBody(req)
+        const ip = req.headers['x-forwarded-for']?.split(',').at(-1).trim() || req.socket.remoteAddress
+        const now = Date.now()
+        let failed = loginFailures.get(ip)
+        if (!failed || failed.until <= now) failed = { count: 0, until: now + 60000 }
+        if (failed.count >= 6) return sendJson(res, 429, { error: 'Too many attempts. Try again in one minute.' })
         if (!timingSafeMatch(body.password || '', appPassword)) {
+          failed.count++
+          if (loginFailures.size >= 1000) loginFailures.clear()
+          loginFailures.set(ip, failed)
           return sendJson(res, 401, { error: 'Incorrect password' })
         }
         const expiresAt = Date.now() + 7 * 24 * 3600 * 1000

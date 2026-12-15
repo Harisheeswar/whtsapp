@@ -134,7 +134,8 @@ function renderState(state) {
   $('togglePairModeBtn').disabled = switching || !state.canPair
   $('authStatusText').textContent = state.lastError ||
     (phoneMode && state.phase === 'qr' ? 'Enter your phone number with the country code.' : state.status)
-  show('loadingBarWrap', state.phase === 'loading')
+  show('loadingBarWrap', state.loadingPercent != null &&
+    ['starting', 'authenticated'].includes(state.phase))
   $('loadingBarFill').style.width = Number(state.loadingPercent) + '%'
   show('qrBox', !phoneMode && !!state.qrDataUrl)
   if (state.qrDataUrl) $('qrImage').src = state.qrDataUrl
@@ -254,6 +255,11 @@ function select(c) {
   show('activeChatWrap')
   show('emptyStage', false)
   show('chatMenu', false)
+  if (c.unreadCount && lastState.config?.autoMarkSeen !== false)
+    run(async () => {
+      await api(pathFor(c) + '/seen', {})
+      scheduleRefresh()
+    })()
   return loadMessages()
 }
 click('mobileBackBtn', () => $('chatsView').classList.remove('open'))
