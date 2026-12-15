@@ -108,3 +108,35 @@ messages when browsing older pages. Search within a chat covers the loaded page.
 Photos load as chat rows appear. Initials remain when photos are private or unavailable.
 For MCP, follow list_chats.nextOffset until null. Increase read_messages offset by
 the page size for older messages. get_profile_picture returns a private temporary URL.
+
+## Individual accounts on one server
+
+Use AUTH_MODE=accounts to replace the shared web password. This mode uses
+MongoDB for registration, salted scrypt password hashes, hashed recovery and
+invitation codes, random profile identifiers and a private MCP signing key.
+No Google account, email provider or SMS is needed.
+
+1. Set MONGODB_URI privately on Render. Use a dedicated database user with
+   read/write access to whatsapp_helper. Keep the connection string out of Git,
+   screenshots and chat. Allow the Render service's outbound addresses.
+2. Set REGISTRATION_CODES to comma-separated random secrets, one per person.
+   Use at least 16 characters each. Generate each independently with a password
+   manager. Never use the shared app password. A unique index enforces one account
+   per code. Removing unused codes stops those invitations.
+3. Keep MCP_PUBLIC_URL set to your HTTPS origin. Set AUTH_MODE to accounts when
+   ready to deploy. The server refuses to start in this mode without MongoDB.
+   The old mode remains available for rollback with APP_PASSWORD until removed.
+4. Open the website, choose Register, and store the one-time recovery code
+   privately. Forgot password requires the username and recovery code and
+   issues a replacement. Reset invalidates the user's browser and connector
+   sessions. Losing both the code and password prevents self-service recovery.
+5. Each person signs in, links their own WhatsApp phone and connects Claude
+   or ChatGPT using /mcp in the signed-in browser. Check the username on the
+   consent screen. Authorized connectors can read and send directly.
+
+Run a single instance. MAX_ACTIVE_USERS defaults to two loaded WhatsApp clients
+per process. Lock signs out the browser while WhatsApp stays linked. Restarting
+clears browser sessions and MCP grants. The WhatsApp device keys and settings
+remain separate files under DATA_DIR/users and need a persistent disk to
+survive instance replacement. MongoDB does not store WhatsApp keys or messages.
+Protect both storage locations. No shared WhatsApp profile is migrated.

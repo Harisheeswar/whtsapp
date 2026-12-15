@@ -63,7 +63,7 @@ async function body(req) {
   return raw
 }
 
-function createMcp({ origin, password, assistant, account, match }) {
+function createMcp({ origin, password, assistant: defaultAssistant, account: defaultAccount, match, identify }) {
   const base = origin?.replace(/\/$/, '')
   const enabled = Boolean(
     password && base && /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(base),
@@ -155,12 +155,15 @@ function createMcp({ origin, password, assistant, account, match }) {
     button{background:#006d56;color:white;cursor:pointer}button:last-child{background:white;color:#143b34}</style>
     <main><strong>WhatsApp Tool</strong><h1>${title}</h1>${description}
     <form method="post" action="/oauth/confirm"><input type="hidden" name="nonce" value="${nonce}">
-    <label>Access password<input type="password" name="password" required autocomplete="current-password"></label>
+    ${identify ? '<p>Signed in as ' + escapeHtml(details.tenant.username) + '</p>' : '<label>Access password<input type="password" name="password" required autocomplete="current-password"></label>'}
     <button name="choice" value="yes">${title}</button> <button name="choice" value="no" formnovalidate>Cancel</button></form></main></html>`)
   }
 
   async function handle(req, res, url) {
     const path = url.pathname
+    let tenant = identify?.(req)
+    let account = tenant?.account || defaultAccount
+    let assistant = tenant?.assistant || defaultAssistant
     if (
       ![
         '/mcp',
@@ -264,6 +267,8 @@ function createMcp({ origin, password, assistant, account, match }) {
         scope,
       })
     }
+    if (identify && ['/oauth/authorize', '/oauth/confirm', '/oauth/review'].includes(path) && !tenant)
+      return text(401, 'Sign in to the WhatsApp website in this browser first, then restart the request.')
     if (get && path === '/oauth/authorize') {
       const q = url.searchParams
       const client = q.get('client_id'),
@@ -281,7 +286,7 @@ function createMcp({ origin, password, assistant, account, match }) {
         return error()
       return page(
         res,
-        { client, challenge, state: q.get('state'), redirect: record.redirect },
+        { tenant, generation: tenant?.generation, client, challenge, state: q.get('state'), redirect: record.redirect },
         'Connect ' + record.name,
         '<p>Allow ' +
           record.name +
@@ -291,11 +296,11 @@ function createMcp({ origin, password, assistant, account, match }) {
     if (get && path === '/oauth/review') {
       const key = url.searchParams.get('id'),
         draft = drafts.get(key)
-      if (!draft || !account() || draft.owner !== account())
+      if (!draft || draft.tenant !== tenant || draft.generation !== tenant?.generation || !account() || draft.owner !== account())
         return text(410, 'Draft expired or WhatsApp disconnected.')
       return page(
         res,
-        { key },
+        { key, tenant, generation: tenant?.generation },
         'Send this message',
         '<p>Recipient</p><pre>' +
           escapeHtml(draft.chatId) +
@@ -313,7 +318,7 @@ function createMcp({ origin, password, assistant, account, match }) {
       )
         return text(403, 'Confirmation expired or cookies are blocked. Allow cookies and restart the request in your connector.')
       const details = forms.get(nonce)
-      if (!details) return text(410, 'This request expired. Start again.')
+      if (!details || details.tenant !== tenant || details.generation !== tenant?.generation) return text(410, 'This request expired. Start again.')
       const redirect = (params) => {
         const target = new URL(details.redirect)
         for (const [k, v] of Object.entries({
@@ -339,14 +344,14 @@ function createMcp({ origin, password, assistant, account, match }) {
       const count = failures.get(ip) || 0
       if (count >= 6)
         return text(429, 'Too many attempts. Try again in one minute.')
-      if (!match(q.get('password'), password)) {
+      if (!identify && !match(q.get('password'), password)) {
         failures.put(ip, count + 1, minute)
         return text(403, 'Incorrect password. Go back and try again.')
       }
       forms.take(nonce)
       if (details.key) {
         const draft = drafts.take(details.key)
-        if (!draft || !account() || draft.owner !== account())
+        if (!draft || draft.tenant !== tenant || draft.generation !== tenant?.generation || !account() || draft.owner !== account())
           return text(410, 'Expired or already handled.')
         try {
           await assistant.sendMessage({
@@ -398,7 +403,7 @@ function createMcp({ origin, password, assistant, account, match }) {
       } else if (q.get('grant_type') === 'refresh_token') {
         grant = refresh.take(digest(q.get('refresh_token') || ''))
       } else return error(400, 'unsupported_grant_type')
-      if (!grant || grant.client !== client || grant.expires <= Date.now())
+      if (!grant || grant.generation !== grant.tenant?.generation || grant.client !== client || grant.expires <= Date.now())
         return error(400, 'invalid_grant')
       const token = random(),
         renew = random(),
@@ -419,7 +424,12 @@ function createMcp({ origin, password, assistant, account, match }) {
       req.headers.authorization || '',
     )?.[1]
     const session = token && access.get(digest(token))
-    if (!session || (session.owner && account() && session.owner !== account()))
+    if (identify && session) {
+      tenant = session.tenant
+      account = tenant.account
+      assistant = tenant.assistant
+    }
+    if (!session || session.generation !== session.tenant?.generation || (session.owner && account() && session.owner !== account()))
       return json(
         401,
         { error: 'Unauthorized' },
@@ -434,7 +444,7 @@ function createMcp({ origin, password, assistant, account, match }) {
     }
     if (type !== 'application/json') return error(415)
     const data = JSON.parse(await body(req))
-    const server = toolsFor({ assistant, account, drafts, base })
+    const server = toolsFor({ assistant, account, drafts, base, tenant })
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -446,7 +456,7 @@ function createMcp({ origin, password, assistant, account, match }) {
   return { handle, reset }
 }
 
-function toolsFor({ assistant, account, drafts, base }) {
+function toolsFor({ assistant, account, drafts, base, tenant }) {
   const server = new McpServer({ name: 'whatsapp-helper', version: '1.0.0' })
   const chatId = z.string().regex(/^[0-9-]{1,48}@(c\.us|g\.us|lid)$/)
   const query = z.string().trim().min(1).max(150)
@@ -625,7 +635,7 @@ function toolsFor({ assistant, account, drafts, base }) {
     { chatId, text: z.string().trim().min(1).max(4096) },
     ({ chatId, text }) => {
       const id = random()
-      drafts.put(id, { chatId, text, owner: account() }, 5 * minute)
+      drafts.put(id, { chatId, text, owner: account(), tenant, generation: tenant?.generation }, 5 * minute)
       return {
         sent: false,
         reviewUrl: base + '/oauth/review?id=' + id,

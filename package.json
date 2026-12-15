@@ -4,11 +4,12 @@
   "version": "1.0.0",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js && node mcp.test.js && node socket.test.js"
+    "test": "node test.js && node mcp.test.js && node socket.test.js && node multi-user.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@whiskeysockets/baileys": "^7.2.2",
+    "mongodb": "^6.22.0",
     "qrcode": "^1.5.4",
     "whatsapp-web.js": "^1.26.0",
     "zod": "^4.6.7"
