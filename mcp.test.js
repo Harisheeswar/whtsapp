@@ -212,7 +212,7 @@ async function test() {
       }),
     )
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 8)
+    assert.equal(tools.length, 9)
     const direct = tools.find(t => t.name === 'send_message')
     assert.equal(direct.annotations.readOnlyHint, false)
     assert.equal(direct.annotations.idempotentHint, false)
@@ -222,6 +222,9 @@ async function test() {
     const payload = { chatId, text: 'Test direct send' }
     assert.equal((await call('send_message', payload)).isError, true)
     app.setStateForTest({ phase: 'ready', me: { id: 'owner' } })
+    app.assistant.getAvatar = async id => id === chatId ? 'https://example.test/photo' : ''
+    const photo = await call('get_profile_picture', { chatId })
+    assert.equal(JSON.parse(photo.content[0].text).url, 'https://example.test/photo')
     let sends = 0
     app.assistant.getChats = async () => [
       { id: chatId, name: 'Demo', unreadCount: 2 },

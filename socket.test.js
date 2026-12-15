@@ -14,7 +14,8 @@ async function test() {
   const api = {
     ...b,
     default: (opts) => {
-      assert.equal(opts.syncFullHistory, false)
+      assert.equal(opts.syncFullHistory, true)
+      assert.equal(opts.shouldSyncHistoryMessage({ syncType: b.proto.HistorySync.HistorySyncType.FULL }), true)
       sock = {
         ev: new EventEmitter(),
         end: async () => {},
@@ -91,6 +92,10 @@ async function test() {
     assert.equal((await a.getContacts())[0].id, chatId)
     assert.equal((await a.sendMessage({ chatId, text: 'OK' })).body, 'OK')
     assert.equal(sent, 1)
+    sock.ev.emit('chats.upsert', [{ id: '12345@g.us', archived: true }])
+    assert.equal((await a.getChats()).length, 2)
+    assert.equal((await a.getChats({ filter: 'active' })).length, 1)
+    assert.equal((await a.getMessages(chatId, 1, 1))[0].body, 'Hello')
     assert.equal((await a.searchMessages('Hello', chatId)).length, 1)
     for (let i = 0; i < 6000; i++)
       client.remember({
@@ -98,6 +103,14 @@ async function test() {
         message: { conversation: 'x'.repeat(3000) },
         messageTimestamp: 102 + i,
       })
+    sock.ev.emit('messaging-history.set', {
+      messages: Array.from({ length: 6001 }, (_, i) => ({
+        key: { remoteJid: jid, id: 'older-' + i },
+        messageTimestamp: 100 - (i % 100),
+        message: { conversation: 'old' },
+      })),
+    })
+    assert.equal((await a.getMessages(chatId, 1))[0].timestamp, 6101)
     assert.ok(client.rows.size <= 5000 && client.bytes <= 12 * 1024 * 1024)
     sock.ev.emit('connection.update', {
       connection: 'close',
