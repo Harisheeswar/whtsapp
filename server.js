@@ -155,6 +155,14 @@ function createAppServer(options = {}) {
     stopping = true
     server.close()
     for (const response of sseClients) response.end()
+    if (options.privateTenant) {
+      await client.destroy()
+      if (pendingStart) {
+        await pendingStart
+        await client.destroy()
+      }
+      return
+    }
     const timeout = setTimeout(() => process.exit(1), 20000)
     try {
       await client.destroy()
@@ -250,6 +258,7 @@ function createAppServer(options = {}) {
     updateState({ phase: 'starting', qr: '', pairingCode: '', lastError: '', me: null,
       status: code === 515 ? 'Phone linked. Finishing setup…' : 'Reconnecting to WhatsApp…' })
   })
+  client.on('storage_warning', () => emit('storage_warning', {}))
   client.on('history', () => emit('unread_count', {}))
 
   client.on('authenticated', () => {
@@ -632,7 +641,10 @@ function createAppServer(options = {}) {
 
       if (req.method === 'POST' && pathname === '/api/logout') {
         mcp.reset()
-        await client.logout().catch(() => {})
+        try { await client.logout() }
+        catch {
+          if (client.vault) return sendJson(res, 503, { error: 'Logout incomplete. Check Atlas and Linked Devices, then retry.' })
+        }
         updateState({ phase: 'disconnected', status: 'Logged out. Restart helper to link a new device.', me: null, qr: '' })
         return sendJson(res, 200, { ok: true })
       }
@@ -845,7 +857,20 @@ function createAppServer(options = {}) {
 
 if (require.main === module && process.env.AUTH_MODE === 'accounts') {
   require('./accounts').openAccounts(process.env).then(db => {
-    require('./multi-user').createGateway(process.env, db).listen(Number(process.env.PORT || 38761), process.env.HOST || '0.0.0.0')
+    const gateway = require('./multi-user').createGateway(process.env, db)
+    process.once('SIGTERM', async () => {
+      const deadline = setTimeout(() => process.exit(1), 25000)
+      try {
+        await gateway.shutdown()
+        await db.close()
+        clearTimeout(deadline)
+        process.exit(0)
+      } catch {
+        console.error('Account shutdown could not finish pending writes')
+        process.exit(1)
+      }
+    })
+    gateway.listen(Number(process.env.PORT || 38761), process.env.HOST || '0.0.0.0')
   }).catch(() => {
     console.error('Unable to start account service. Check MongoDB and HTTPS origin settings.')
     process.exit(1)

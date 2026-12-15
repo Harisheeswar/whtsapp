@@ -138,7 +138,32 @@ No Google account, email provider or SMS is needed.
 
 Run a single instance. MAX_ACTIVE_USERS defaults to two loaded WhatsApp clients
 per process. Lock signs out the browser while WhatsApp stays linked. Restarting
-clears browser sessions and MCP grants. The WhatsApp device keys and settings
-remain separate files under DATA_DIR/users and need a persistent disk to
-survive instance replacement. MongoDB does not store WhatsApp keys or messages.
-Protect both storage locations. No shared WhatsApp profile is migrated.
+clears browser sessions and MCP grants. Without WA_STORAGE_KEY, device keys and settings
+remain under DATA_DIR/users and history is temporary.
+
+### Optional encrypted Atlas storage in accounts mode
+
+Before switching, preserve any important messages on your phone. Deployment
+replaces the old process. This release cannot import an earlier process's
+in-memory messages or device files. Expect to link once more. All account users
+on this instance will have encrypted storage enabled. Get agreement first.
+
+Generate a new random 32-byte key in a password manager (64 hexadecimal
+characters). Store a separate secure backup. Set WA_STORAGE_KEY as a private
+Render environment variable alongside MONGODB_URI. Never put it in Git, logs or
+chat. Keep the same value across deploys. Removing it switches back to local
+storage and changing it prevents recovery. Use one instance only.
+
+The wa_vault collection holds AES-256-GCM encrypted WhatsApp device credentials,
+protocol keys and synced message rows, with an HKDF key per app account. Metadata
+includes opaque record identifiers, types and sizes. The running app can decrypt
+the data. Restrict access to both Render and Atlas. An active process still uses
+temporary SQLite. This is not a permanent media backup. After restart sign in
+to reload the linked device and history. Browser sessions and Claude grants
+still require fresh authorization. Settings remain local.
+
+Locking the web app keeps the encrypted data. Unlinking WhatsApp or receiving a
+device logout clears the account's vault. Deletions received while connected
+remove corresponding records. Monitor Atlas capacity and storage warnings.
+A crash or database outage can lose pending writes. Verify with a test account
+and a controlled restart before relying on persistence.

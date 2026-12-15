@@ -115,6 +115,7 @@ async function boot() {
   renderState(await api('status'))
   stream?.close()
   stream = new EventSource('/api/events' + (tabId ? '?tab=' + enc(tabId) : ''))
+  stream.addEventListener('storage_warning', () => toast('History storage failed. Keep this session open and check Atlas.'))
   stream.addEventListener('state', (e) => renderState(JSON.parse(e.data)))
   stream.addEventListener('pair_error', (e) =>
     toast(JSON.parse(e.data).message),

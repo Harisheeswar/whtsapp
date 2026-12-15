@@ -37,6 +37,9 @@ class History {
     return item && deserialize(item.data)
   }
   remove(id) { this.db.prepare('DELETE FROM messages WHERE id=?').run(id) }
+  *ids(chat) {
+    for (const row of this.db.prepare('SELECT id FROM messages WHERE chat=?').iterate(chat)) yield row.id
+  }
   drop(chat) { this.db.prepare('DELETE FROM messages WHERE chat=?').run(chat) }
   close() { this.db.close() }
 }

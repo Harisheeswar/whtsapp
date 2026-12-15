@@ -45,11 +45,13 @@ class Location {
 }
 
 class SocketClient extends EventEmitter {
-  constructor(root, lib) {
+  constructor(root, lib, vault) {
     super()
     this.engine = 'socket'
     this.dir = path.join(root, 'socket-auth')
     this.lib = lib
+    this.vault = vault
+    this.warnStorage = () => this.emit('storage_warning')
     this.generation = 0
     this.retries = 0
     this.pendingSave = Promise.resolve()
@@ -78,9 +80,12 @@ class SocketClient extends EventEmitter {
     clearTimeout(this.codeExpiry)
     this.phone = false
     const lib = (this.lib ||= await import('@whiskeysockets/baileys'))
-    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 })
+    if (!this.vault) await fs.mkdir(this.dir, { recursive: true, mode: 0o700 })
     await this.pendingSave
-    const { state, saveCreds } = await lib.useMultiFileAuthState(this.dir)
+    if (this.vault) await this.vault.flush()
+    const { state, saveCreds } = this.vault
+      ? await this.vault.auth(lib).catch(() => { throw Error('Cannot open encrypted WhatsApp storage') })
+      : await lib.useMultiFileAuthState(this.dir)
     if (generation !== this.generation) return
     if (!state.creds.account && !state.creds.signalIdentities?.length) {
       this.resetCache()
@@ -91,6 +96,16 @@ class SocketClient extends EventEmitter {
         await saveCreds()
         if (generation !== this.generation) return
       }
+    }
+    if (this.vault && state.creds.me?.id && (state.creds.account || state.creds.signalIdentities?.length)) {
+      try {
+        await this.vault.restore(local(state.creds.me.id), row => {
+          if (generation !== this.generation) throw Error('Stopped')
+          this.remember(row, true, true)
+          this.trimRows()
+        })
+      } catch { throw Error('Cannot restore encrypted history') }
+      if (generation !== this.generation) return
     }
     const sock = (this.sock = lib.default({
       auth: state,
@@ -136,7 +151,17 @@ class SocketClient extends EventEmitter {
             pushname: sock.user.name,
             platform: 'socket',
           }
-          this.emit('ready')
+          if (this.vault && !this.vault.kind) {
+            this.vault.restore(local(sock.user.id), row => {
+              if (generation !== this.generation || this.sock !== sock) throw Error('Stopped')
+              this.remember(row, true, true)
+              this.trimRows()
+            }).then(async () => {
+              if (this.sock !== sock) return
+              await this.vault.flush()
+              if (this.sock === sock) this.emit('ready')
+            }).catch(this.warnStorage)
+          } else this.emit('ready')
         }
         if (connection !== 'close') return
         this.sock = null
@@ -146,7 +171,7 @@ class SocketClient extends EventEmitter {
         if (code === 401) {
           this.resetCache()
           this.emit('disconnected', 'Device unlinked. Restart to pair.')
-          this.removeAuth()
+          this.removeAuth().catch(this.warnStorage)
           return
         }
         if ([403, 411, 440, 500].includes(code) || this.retries >= 5) {
@@ -262,6 +287,7 @@ class SocketClient extends EventEmitter {
         if (update.status != null) {
           item.row.status = update.status
           this.history.put(ref(key), local(key.remoteJid), item.row, false)
+          this.vault?.mark(ref(key), this.history, this.warnStorage)
           const msg = this.wrap(item.row)
           this.emit('message_ack', msg, msg.ack)
         }
@@ -286,20 +312,27 @@ class SocketClient extends EventEmitter {
     this.phone = false
     if (sock) await sock.end(undefined)
     await this.pendingSave
+    await this.vault?.flush()
   }
   removeAuth() {
-    this.pendingSave = this.pendingSave
-      .then(() => fs.rm(this.dir, { recursive: true, force: true }))
-      .catch(() =>
-        this.emit('auth_failure', 'Could not clear unlinked session'),
-      )
+    this.pendingSave = this.pendingSave.catch(() => {})
+      .then(() => this.vault ? this.vault.erase() : fs.rm(this.dir, { recursive: true, force: true }))
+      .catch(() => {
+        this.emit('auth_failure', 'Could not clear unlinked session')
+        if (this.vault) throw Error('Unable to clear encrypted session')
+      })
     return this.pendingSave
   }
   async logout() {
-    if (this.sock) await this.sock.logout()
-    await this.destroy()
-    this.resetCache()
-    await this.removeAuth()
+    try {
+      if (this.sock) await this.sock.logout()
+    } finally {
+      try { await this.destroy() }
+      finally {
+        this.resetCache()
+        await this.removeAuth()
+      }
+    }
   }
   async requestPairingCode(phone) {
     if (!this.sock || this.info?.wid?.user)
@@ -361,7 +394,10 @@ class SocketClient extends EventEmitter {
     return this.chats.get(id)
   }
   forget(key, evict = false) {
-    if (!evict) this.history.remove(key)
+    if (!evict) {
+      this.history.remove(key)
+      this.vault?.mark(key, this.history, this.warnStorage)
+    }
     const item = this.rows.get(key)
     if (!item) return
     this.bytes -= item.size
@@ -370,6 +406,7 @@ class SocketClient extends EventEmitter {
     if (!evict && chat?.latest === key) chat.latest = null
   }
   drop(id, remove = false) {
+    if (this.vault) for (const key of this.history.ids(id)) this.vault.mark(key, this.history, this.warnStorage)
     this.history.drop(id)
     this.requests.delete(id)
     for (const [key, { row }] of this.rows)
@@ -380,7 +417,7 @@ class SocketClient extends EventEmitter {
     while (this.rows.size > 5000 || this.bytes > 12 * 1024 * 1024)
       this.forget(this.rows.keys().next().value, true)
   }
-  remember(row, history = false) {
+  remember(row, history = false, restored = false) {
     const id = local(row?.key?.remoteJid)
     if (
       !supported(id) ||
@@ -393,6 +430,7 @@ class SocketClient extends EventEmitter {
       chat = this.chat(id)
     const size = Buffer.byteLength(JSON.stringify(row))
     if (!this.history.put(key, id, row, history)) return
+    if (!restored) this.vault?.mark(key, this.history, this.warnStorage)
     this.forget(key, true)
     this.rows.set(key, { row, size })
     this.bytes += size
