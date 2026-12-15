@@ -425,6 +425,15 @@ async function runTests() {
     const newStyle = { getNumberId: async () => ({ $1: '919876543210@c.us' }) }
     assert.equal(await require('./core').resolveChatTarget(newStyle, '919876543210'), '919876543210@c.us')
 
+    // One broken chat must not empty the whole list
+    const flaky = {
+      getChats: async () => { throw Error('r: r') },
+      pupPage: { evaluate: async () => [{ id: { $1: '919876543210@c.us', user: '919876543210' }, formattedTitle: 'Ravi', isGroup: false }] }
+    }
+    const recovered = await require('./core').createAssistant(flaky).getChats()
+    assert.equal(recovered[0].id, '919876543210@c.us')
+    assert.equal(recovered[0].name, 'Ravi')
+
     console.log('All WhatsApp Helper tests passed!')
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })

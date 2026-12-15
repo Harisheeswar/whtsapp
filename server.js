@@ -782,6 +782,8 @@ function createAppServer(options = {}) {
 
       return sendJson(res, 404, { error: 'Not found' })
     } catch (err) {
+      // Log the route group only: full paths contain phone numbers.
+      console.error('Request failed:', req.method, pathname.split('/').slice(0, 3).join('/'), err?.message || err)
       return sendJson(res, 400, { error: err?.message || 'Request failed' })
     }
   })

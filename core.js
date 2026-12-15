@@ -144,6 +144,27 @@ function buildMessageMedia(WAWebJS, mediaPayload) {
   )
 }
 
+/**
+ * The library's getChats() fails as a whole if WhatsApp cannot build any one
+ * chat. In that case, read them one by one and skip the broken ones.
+ */
+async function readChats(client) {
+  try {
+    return await client.getChats()
+  } catch (err) {
+    if (!client.pupPage) throw err
+    console.error('getChats failed, reading chats one by one:', err?.message || err)
+    const models = await client.pupPage.evaluate(async () => {
+      const chats = window.require('WAWebCollections').Chat.getModelsArray()
+      const results = await Promise.allSettled(chats.map(chat => window.WWebJS.getChatModel(chat)))
+      return results.filter(r => r.status === 'fulfilled' && r.value).map(r => r.value)
+    })
+    if (!models.length) throw err
+    const ChatFactory = require('whatsapp-web.js/src/factories/ChatFactory')
+    return models.map(model => ChatFactory.create(client, model))
+  }
+}
+
 function createAssistant(client, deps = {}) {
   const WAWebJS = deps.WAWebJS || safeGet(() => require('whatsapp-web.js'), {})
   const store = deps.store
@@ -197,7 +218,7 @@ function createAssistant(client, deps = {}) {
   }
 
   async function getChats({ filter = 'all', search = '' } = {}) {
-    const raw = await client.getChats()
+    const raw = await readChats(client)
     let list = raw
       .filter(c => c?.id?._serialized && /@(c\.us|g\.us|lid)$/.test(c.id._serialized))
       .map(serializeChat)
