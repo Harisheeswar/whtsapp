@@ -227,8 +227,10 @@ function createAppServer(options = {}) {
   })
 
   client.on('loading_screen', (percent, message) => {
+    // A late progress event must not replace the QR or pairing instructions.
+    const linking = ['qr', 'pairing'].includes(state.phase)
     updateState({
-      status: `Loading WhatsApp (${percent}%)…`,
+      status: linking ? state.status : `Loading WhatsApp (${percent}%)…`,
       loadingPercent: Number(percent) || 0,
       loadingMessage: String(message || '')
     })
