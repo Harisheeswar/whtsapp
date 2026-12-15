@@ -44,3 +44,43 @@ A healthy /api/health response alone does not check these files.
   with unrelated users. All sessions use the same WhatsApp account.
 - Verify that /public/styles.css and /public/app.js return 200, then open a private
   browser window. Expect the password form first, then pairing or existing chats.
+
+## Connect ChatGPT via MCP
+
+Use the **Streamable HTTP** URL `https://whtsapp-focv.onrender.com/mcp` with **OAuth**.
+The website at / remains the place to link the phone. /api/events is the website's
+event stream and does not implement MCP.
+
+1. Deploy the entire repository with Node 22, `npm ci` and `npm start` or the included Dockerfile.
+   Use a single instance. Set a strong APP_PASSWORD in Render. The public HTTPS origin
+   comes from RENDER_EXTERNAL_URL. For a custom domain, set MCP_PUBLIC_URL to the
+   exact HTTPS origin without a path. Keep the server clock accurate.
+2. Open the website and link WhatsApp. In ChatGPT's developer settings create a
+   connector using the URL above. Choose OAuth with dynamic client registration,
+   leaving manual client ID and secret fields empty. The only accepted redirect URI is
+   https://chatgpt.com/connector_platform_oauth_redirect. This is a ChatGPT-specific installation.
+3. On your own Render domain, confirm **Connect ChatGPT** with the website access password.
+   Do not enter the password into chat or the MCP URL. Start with “Check my WhatsApp
+   connection” or “List my unread chats.” A normal browser GET of /mcp returns 401
+   with a WWW-Authenticate challenge until authorized. 503 means configuration is missing.
+4. The tools are connection_status, list_chats, read_messages, search_messages,
+   search_contacts, get_attachment (up to 2 MiB returned) and prepare_message.
+   A draft does not send anything. Open the private five-minute review link,
+   verify the exact chat ID and text, and enter the access password to send once.
+   Anyone holding that link can view the draft until it expires. Never share the link.
+   There is no MCP bulk-send or delete tool.
+
+### Access and privacy
+
+The whatsapp scope covers reads across the shared linked account and creating drafts.
+Only connect your own ChatGPT account. Requested chat data and attachments are
+returned to the connected client. Treat messages and files as untrusted content.
+The OAuth endpoints require PKCE S256 and a resource matching the MCP URL.
+Access tokens last up to one hour. Rotating refresh tokens expire seven days
+after consent at the latest. Grants and pending approvals live in memory.
+Restarting the server, unlinking WhatsApp or a WhatsApp disconnect clears them.
+Reconnect after redeployment. Locking the website alone does not revoke MCP.
+Website cookies, API keys and query-string tokens are not accepted at /mcp.
+
+Run `npm test` for the existing app suite plus a local MCP client test using
+a simulated WhatsApp account. No real messages are sent by the tests.
