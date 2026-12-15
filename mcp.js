@@ -137,6 +137,9 @@ function createMcp({ origin, password, assistant, account, match }) {
   function page(res, details, title, description) {
     const nonce = random()
     forms.put(nonce, details, 5 * minute)
+    // no-referrer makes Chromium send Origin: null on form POSTs.
+    // Preserve the origin without disclosing the authorization query.
+    res.setHeader('Referrer-Policy', 'strict-origin')
     res.setHeader(
       'Set-Cookie',
       '__Host-waConfirm=' +
@@ -199,6 +202,8 @@ function createMcp({ origin, password, assistant, account, match }) {
     const type = req.headers['content-type']?.split(';')[0].trim()
     const form = post && type === 'application/x-www-form-urlencoded'
     const source = req.headers.origin
+    if (form && path === '/oauth/confirm' && source !== base)
+      return text(403, 'Could not verify the form origin. Restart the request in your connector.')
     if (
       source &&
       source !== base &&
@@ -303,11 +308,10 @@ function createMcp({ origin, password, assistant, account, match }) {
       const q = new URLSearchParams(await body(req))
       const nonce = q.get('nonce')
       if (
-        source !== base ||
         !nonce ||
         !req.headers.cookie?.split(/;\s*/).includes('__Host-waConfirm=' + nonce)
       )
-        return error(403)
+        return text(403, 'Confirmation expired or cookies are blocked. Allow cookies and restart the request in your connector.')
       const details = forms.get(nonce)
       if (!details) return text(410, 'This request expired. Start again.')
       const redirect = (params) => {
