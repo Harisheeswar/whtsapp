@@ -84,6 +84,11 @@ async function boot() {
     else if (stream.readyState === EventSource.CLOSED) setTimeout(start, 4000)
   })
 }
+// If the live stream stalls, the screen must not stay on an old step.
+setInterval(() => {
+  if (ready || document.hidden || !lastState) return
+  api('status').then(renderState).catch(() => {})
+}, 4000)
 async function start() {
   try {
     await boot()
