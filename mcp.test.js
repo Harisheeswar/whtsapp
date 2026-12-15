@@ -75,16 +75,18 @@ async function test() {
           }),
       )
     async function confirmation(page) {
+      assert.equal(page.headers.get('referrer-policy'), 'strict-origin')
       const cookie = page.headers.get('set-cookie').split(';')[0]
       const html = await page.text()
       const nonce = html.match(/name="nonce" value="([^"]+)"/)[1]
       return {
         html,
-        submit: (secret, choice = 'yes') =>
+        cookie,
+        submit: (secret, choice = 'yes', headers = { cookie, origin }) =>
           request('/oauth/confirm', {
             ...form({ nonce, password: secret, choice }),
             redirect: 'manual',
-            headers: { cookie, origin },
+            headers,
           }),
       }
     }
@@ -155,6 +157,15 @@ async function test() {
       assert.ok((await tokens.json()).access_token)
     }
     const consent = await confirmation(await authorize())
+    for (const headers of [
+      { origin: 'null', cookie: consent.cookie },
+      { origin: 'https://other.invalid', cookie: consent.cookie },
+      { origin },
+    ]) {
+      const denied = await consent.submit(password, 'yes', headers)
+      assert.equal(denied.status, 403)
+      assert.equal(denied.headers.get('location'), null)
+    }
     assert.equal((await consent.submit('incorrect')).status, 403)
     const result = await consent.submit(password)
     assert.equal(result.status, 303)
