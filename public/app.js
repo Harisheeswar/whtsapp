@@ -177,6 +177,7 @@ function renderState(state) {
   }
   screen(ready ? 'appShell' : 'authScreen')
   if (ready) {
+    if (state.me) avatar($('meAvatar'), state.me)
     $('meName').textContent = state.me?.name || 'WhatsApp'
     $('mePhone').textContent = state.me?.id?.split('@')[0] || 'Connected'
     $('qrImage').removeAttribute('src')
@@ -267,6 +268,7 @@ click('embedSettingsBtn', () => {
 click('closeModalBtn', () => show('modalOverlay', false))
 let chat,
   filter = 'all',
+  historyOffset = 0,
   limit = 40,
   chatSeq = 0,
   msgSeq = 0,
@@ -284,19 +286,79 @@ function scheduleRefresh() {
     300,
   )
 }
+const photoCache = new Map()
+const pendingPhotos = new Map()
+let fetchingPhotos = 0
+function paintPhoto(el, url) {
+  if (!url?.startsWith('https://')) return
+  const image = new Image()
+  image.alt = ''
+  image.referrerPolicy = 'no-referrer'
+  image.onerror = () => image.remove()
+  image.src = url
+  el.append(image)
+}
+async function pumpPhotos() {
+  for (const [id, targets] of pendingPhotos) {
+    if (fetchingPhotos >= 3) return
+    if (targets.loading) continue
+    if (![...targets].some(el => el.isConnected && el.dataset.photo === id)) {
+      pendingPhotos.delete(id)
+      continue
+    }
+    targets.loading = true
+    fetchingPhotos++
+    try {
+      const { url } = await api('avatar?id=' + enc(id))
+      photoCache.set(id, { url, expires: Date.now() + (url ? 300000 : 60000) })
+      for (const el of targets)
+        if (el.isConnected && el.dataset.photo === id) paintPhoto(el, url)
+    } catch {
+      // Keep initials when a photo is unavailable.
+    } finally {
+      fetchingPhotos--
+      pendingPhotos.delete(id)
+    }
+  }
+}
+const photos = new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting || !target.isConnected) continue
+    photos.unobserve(target)
+    const id = target.dataset.photo
+    const cached = photoCache.get(id)
+    if (cached?.expires > Date.now()) paintPhoto(target, cached.url)
+    else {
+      if (!pendingPhotos.has(id)) pendingPhotos.set(id, new Set())
+      pendingPhotos.get(id).add(target)
+    }
+  }
+  pumpPhotos()
+}, { rootMargin: '120px' })
+function avatar(el, c) {
+  el.className = 'avatar'
+  el.textContent = Array.from(c.name || '?')[0].toUpperCase()
+  el.dataset.photo = c.id
+  if (c.avatar) paintPhoto(el, c.avatar)
+  else if (c.id) photos.observe(el)
+  return el
+}
 async function loadChats() {
   const seq = ++chatSeq
   const chats = await api(
     'chats?filter=' + filter + '&search=' + enc(value('chatSearchInput')),
   )
   if (seq !== chatSeq) return
+  for (const el of all('#chatList .avatar')) photos.unobserve(el)
   $('chatList').replaceChildren(
     ...chats.map((c) => {
-      const b = make(
-        'button',
-        c.name + (c.unreadCount ? ' · ' + c.unreadCount : ''),
+      const b = make('button', '')
+      const info = make('span', '')
+      info.append(
+        make('strong', c.name + (c.unreadCount ? ' · ' + c.unreadCount : '')),
+        make('small', (c.archived ? 'Archived · ' : '') + (c.lastMessage?.body || c.user)),
       )
-      b.append(make('small', c.lastMessage?.body || c.user))
+      b.append(avatar(make('span', ''), c), info)
       b.classList.toggle('selected', chat?.id === c.id)
       b.onclick = run(() => select(c))
       return b
@@ -309,12 +371,13 @@ async function loadChats() {
 }
 function select(c) {
   chat = c
+  historyOffset = 0
   limit = 40
   clearDraft()
   $('inChatSearchInput').value = ''
   $('messageList').replaceChildren()
   $('activeChatName').textContent = c.name
-  $('activeAvatar').textContent = c.name.slice(0, 1)
+  avatar($('activeAvatar'), c)
   $('chatsView').classList.add('open')
   show('activeChatWrap')
   show('emptyStage', false)
@@ -359,8 +422,10 @@ function ticks(n) {
 async function loadMessages() {
   if (!chat) return
   const seq = ++msgSeq
-  const messages = await api(pathFor(chat) + '/messages?limit=' + limit)
+  const messages = await api(pathFor(chat) + '/messages?limit=' + limit + '&offset=' + historyOffset)
   if (seq !== msgSeq) return
+  show('latestMsgsBtn', historyOffset > 0)
+  $('loadMoreMsgsBtn').disabled = messages.length < limit
   const box = $('messageList'),
     bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 50,
     oldHeight = box.scrollHeight
@@ -443,7 +508,17 @@ function messageActions(m) {
   show('modalOverlay')
 }
 click('loadMoreMsgsBtn', () => {
-  limit = Math.min(300, limit + 40)
+  if (limit < 300) limit = Math.min(300, limit + 40)
+  else {
+    historyOffset += 260
+    $('messageList').replaceChildren()
+  }
+  return loadMessages()
+})
+click('latestMsgsBtn', () => {
+  historyOffset = 0
+  limit = 40
+  $('messageList').replaceChildren()
   return loadMessages()
 })
 click('searchInChatBtn', () => show('inChatSearchBar'))
@@ -617,7 +692,7 @@ all('[data-view]').forEach(
       show('bulkView', bulk)
       show('chatsView', !bulk)
       if (!bulk) return
-      choices = await api('chats')
+      choices = await api('chats?filter=active')
       drawChoices()
       await templates()
       const { active } = await api('bulk')

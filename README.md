@@ -4,7 +4,7 @@
 
 Render defaults to the Baileys socket client to avoid running Chromium on a 512 MiB service. Set WA_ENGINE=browser to opt back into Chromium on a larger instance. Local startup defaults to browser mode. APP_PASSWORD is required on Render. Both modes use unofficial WhatsApp clients and may stop working after upstream changes.
 
-Link the new device once using QR or a phone code. The socket session is separate from the existing browser profile, under DATA_DIR/profile/socket-auth on Docker. It is sensitive. Keep it out of Git and logs. Free instances without a persistent disk can require a new link after replacement. Recent chat history is held in memory (up to 5,000 messages or 12 MiB of serialized rows). Search covers synchronized messages only. Older history and detailed receipts or group information may be incomplete.
+Link the new device once using QR or a phone code. The socket session is separate from the existing browser profile, under DATA_DIR/profile/socket-auth on Docker. It is sensitive. Keep it out of Git and logs. Free instances without a persistent disk can require a new link after replacement. Full history is requested when linking. WhatsApp decides what is shared. Chat history is held in memory (up to 5,000 messages or 12 MiB of serialized rows). Search covers synchronized messages only. Older history and detailed receipts or group information may be incomplete.
 
 GET /api/health reports the active engine and phase. A qr phase means the service is waiting for a scan. Only ready indicates a connected account.
 
@@ -73,7 +73,7 @@ event stream and does not implement MCP.
    connection” or “List my unread chats.” A normal browser GET of /mcp returns 401
    with a WWW-Authenticate challenge until authorized. 503 means configuration is missing.
 4. The tools are connection_status, list_chats, read_messages, search_messages,
-   search_contacts, get_attachment (up to 2 MiB returned) plus send_message and prepare_message.
+   search_contacts, get_profile_picture, get_attachment (up to 2 MiB returned) plus send_message and prepare_message.
    For either connector, send_message sends one text immediately without a
    review link. The client may still ask for confirmation. An authorized token
    can send messages, so only grant access to a trusted client. If sending
@@ -98,3 +98,13 @@ Website cookies, API keys and query-string tokens are not accepted at /mcp.
 
 Run `npm test` for the existing app suite plus a local MCP client test using
 a simulated WhatsApp account. No real messages are sent by the tests.
+
+
+### Chat history and photos
+
+All includes archived conversations. The bulk picker still starts with active chats.
+Use the up arrow to load older messages and the down arrow to return to recent
+messages when browsing older pages. Search within a chat covers the loaded page.
+Photos load as chat rows appear. Initials remain when photos are private or unavailable.
+For MCP, follow list_chats.nextOffset until null. Increase read_messages offset by
+the page size for older messages. get_profile_picture returns a private temporary URL.

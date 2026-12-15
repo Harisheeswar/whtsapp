@@ -227,7 +227,7 @@ function createAssistant(client, deps = {}) {
     else if (filter === 'direct') list = list.filter(c => !c.isGroup && !c.archived)
     else if (filter === 'groups') list = list.filter(c => c.isGroup && !c.archived)
     else if (filter === 'archived') list = list.filter(c => c.archived)
-    else list = list.filter(c => !c.archived)
+    else if (filter !== 'all') list = list.filter(c => !c.archived)
 
     const q = String(search || '').trim().toLowerCase()
     if (q) {
@@ -245,10 +245,13 @@ function createAssistant(client, deps = {}) {
     return list
   }
 
-  async function getMessages(chatId, limit = 40) {
+  async function getMessages(chatId, limit = 40, offset = 0) {
     const chat = await client.getChatById(chatId)
     const count = Math.min(Math.max(Number(limit) || 40, 1), 300)
-    const raw = await chat.fetchMessages({ limit: count })
+    const skip = Math.max(0, Math.min(5000, Math.floor(Number(offset) || 0)))
+    const raw = chat.fetchPage
+      ? await chat.fetchPage(count, skip)
+      : (await chat.fetchMessages({ limit: count + skip })).slice(-count - skip, skip ? -skip : undefined)
     const out = []
     for (const msg of raw) {
       out.push(await enrichMessage(msg))

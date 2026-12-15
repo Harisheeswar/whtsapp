@@ -89,9 +89,10 @@ class SocketClient extends EventEmitter {
     const sock = (this.sock = lib.default({
       auth: state,
       logger: silent,
-      browser: lib.Browsers.ubuntu('Chrome'),
+      browser: lib.Browsers.macOS('Desktop'),
       markOnlineOnConnect: false,
-      syncFullHistory: false,
+      syncFullHistory: true,
+      shouldSyncHistoryMessage: () => true,
       emitOwnEvents: false,
       connectTimeoutMs: 45000,
       defaultQueryTimeoutMs: 45000,
@@ -214,7 +215,20 @@ class SocketClient extends EventEmitter {
     on('messaging-history.set', (data) => {
       contacts(data.contacts)
       chats(data.chats)
-      for (const row of data.messages || []) this.remember(row)
+      // History batches can arrive newest first. Keep recent rows across batches.
+      const compact = () => {
+        const latest = new Set([...this.chats.values()].map(chat => chat.latest))
+        this.rows = new Map([...this.rows].sort((a, b) =>
+          Number(latest.has(a[0])) - Number(latest.has(b[0])) ||
+          stamp(a[1].row) - stamp(b[1].row)
+        ))
+        this.trimRows()
+      }
+      for (const row of data.messages || []) {
+        this.remember(row, true)
+        if (this.rows.size >= 6000 || this.bytes > 16 * 1024 * 1024) compact()
+      }
+      if (data.messages?.length) compact()
       this.emit('history')
     })
     on('messages.upsert', ({ messages, type }) => {
@@ -320,7 +334,11 @@ class SocketClient extends EventEmitter {
       if (local(row.key.remoteJid) === id) this.forget(key)
     if (remove) this.chats.delete(id)
   }
-  remember(row) {
+  trimRows() {
+    while (this.rows.size > 5000 || this.bytes > 12 * 1024 * 1024)
+      this.forget(this.rows.keys().next().value)
+  }
+  remember(row, history = false) {
     const id = local(row?.key?.remoteJid)
     if (
       !supported(id) ||
@@ -336,11 +354,11 @@ class SocketClient extends EventEmitter {
     this.forget(key)
     this.rows.set(key, { row, size })
     this.bytes += size
-    while (this.rows.size > 5000 || this.bytes > 12 * 1024 * 1024)
-      this.forget(this.rows.keys().next().value)
-    if (stamp(row) >= chat.timestamp) {
+    if (!history) this.trimRows()
+    const latest = this.rows.get(chat.latest)
+    if (!latest || stamp(row) >= stamp(latest.row)) {
       chat.latest = key
-      chat.timestamp = stamp(row)
+      chat.timestamp = Math.max(chat.timestamp, stamp(row))
     }
     if (
       !chat.isGroup &&
@@ -349,7 +367,7 @@ class SocketClient extends EventEmitter {
       !this.contacts.has(id)
     )
       chat.name = row.pushName
-    return this.wrap(row)
+    if (!history) return this.wrap(row)
   }
   wrap(row) {
     const { key } = row,
@@ -464,6 +482,8 @@ class SocketClient extends EventEmitter {
     }
     return {
       ...this.chat(id),
+      fetchPage: async (limit, offset) =>
+        this.messages(id).slice(-limit - offset, offset ? -offset : undefined).map(r => this.wrap(r)),
       fetchMessages: async ({ limit }) =>
         this.messages(id)
           .slice(-limit)
@@ -497,7 +517,7 @@ class SocketClient extends EventEmitter {
     return found ? wid(found.jid) : null
   }
   async getProfilePicUrl(id) {
-    return this.sock.profilePictureUrl(remote(id), 'preview')
+    return this.sock.profilePictureUrl(remote(id), 'preview', 8000)
   }
   async sendMessage(id, body, opts = {}) {
     const jid = remote(id)

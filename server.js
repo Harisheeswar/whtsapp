@@ -714,7 +714,7 @@ function createAppServer(options = {}) {
         const sub = chatMatch[2] || ''
         if (req.method === 'GET' && sub === 'messages') {
           const limit = Number(url.searchParams.get('limit')) || 40
-          return sendJson(res, 200, await assistant.getMessages(chatId, limit))
+          return sendJson(res, 200, await assistant.getMessages(chatId, limit, url.searchParams.get('offset')))
         }
         if (req.method === 'GET' && sub === 'details') {
           return sendJson(res, 200, await assistant.getChatDetails(chatId))
