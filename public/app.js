@@ -9,7 +9,8 @@ const make = (tag, text) => {
 }
 const value = (id) => $(id).value.trim()
 const enc = encodeURIComponent
-let toastTimer,
+let tabId,
+  toastTimer,
   stream,
   ready = false,
   phoneMode = false,
@@ -43,6 +44,7 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
       method,
       headers: {
         Accept: 'application/json',
+        ...(tabId ? { 'X-WA-Tab': tabId } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: JSON.stringify(body),
@@ -95,6 +97,8 @@ function pollPairing(delay = 5000) {
 }
 async function boot() {
   const check = await api('auth/check')
+  if (tabId && tabId !== check.tab) return location.reload()
+  tabId = check.tab
   if (!check.authenticated) {
     screen('loginScreen')
     $('loginPasswordInput').focus()
@@ -110,7 +114,7 @@ async function boot() {
   })
   renderState(await api('status'))
   stream?.close()
-  stream = new EventSource('/api/events')
+  stream = new EventSource('/api/events' + (tabId ? '?tab=' + enc(tabId) : ''))
   stream.addEventListener('state', (e) => renderState(JSON.parse(e.data)))
   stream.addEventListener('pair_error', (e) =>
     toast(JSON.parse(e.data).message),

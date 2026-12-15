@@ -108,3 +108,26 @@ messages when browsing older pages. Search within a chat covers the loaded page.
 Photos load as chat rows appear. Initials remain when photos are private or unavailable.
 For MCP, follow list_chats.nextOffset until null. Increase read_messages offset by
 the page size for older messages. get_profile_picture returns a private temporary URL.
+
+## Invite-only Google mode
+
+Use one server process on a private data directory. Start with two invited users.
+Each signed-in account creates a WhatsApp socket and its own in-memory history cache.
+Capacity depends on memory and history size. This mode uses per-user files under
+DATA_DIR/users, keyed by the hash of Google's stable subject identifier. Treat
+these directories as secrets. Without a persistent disk each deployment can
+require fresh phone pairing. There is no MongoDB dependency or automatic migration
+of the old shared profile.
+
+1. Create a Google web OAuth client. Register the exact HTTPS origin followed by
+   /auth/google/callback as its authorized redirect URI.
+2. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET privately in the service environment.
+   Set GOOGLE_ALLOWED_EMAILS to a comma-separated list of invited Google addresses.
+   Set MCP_PUBLIC_URL to the HTTPS origin and AUTH_MODE to google. Deploy the new code.
+   Google mode ignores APP_PASSWORD. Remove it after verifying Google login.
+3. Each user signs in on the website, pairs their own phone, then connects Claude
+   or ChatGPT using /mcp from the same signed-in browser. Check the email on the
+   consent form. Authorized connectors can read and send directly.
+4. Lock signs out the browser. Disconnect WhatsApp to invalidate that user's
+   connectors. Browser sessions last up to a day. Process restarts clear all
+   browser and MCP sessions. Remove an email and restart to withdraw an invitation.

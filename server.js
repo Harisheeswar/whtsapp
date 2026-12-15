@@ -381,6 +381,7 @@ function createAppServer(options = {}) {
   }
 
   function isRequestAuthenticated(req, url, cfg) {
+    if (options.privateTenant) return true
     if (!appPassword) {
       if (cfg.apiToken && url.pathname.startsWith('/api/')) {
         const tokenHeader = req.headers['x-api-key'] || url.searchParams.get('token') || ''
@@ -405,6 +406,7 @@ function createAppServer(options = {}) {
   // framing; it never lets another site call the API.
   function originAllowed(req, cfg) {
     const origin = req.headers.origin
+    if (options.privateTenant) return !origin || origin === options.privateTenant
     if (!origin || cfg.embedOrigins.includes(origin)) return true
     try { return new URL(origin).host === req.headers.host } catch { return false }
   }
@@ -445,7 +447,8 @@ function createAppServer(options = {}) {
     if (state.phase !== 'ready') throw Error('WhatsApp is not connected yet (' + state.status + ')')
   }
 
-  const mcp = require('./mcp').createMcp({
+  let generation = 0
+  const mcp = options.privateTenant ? { reset() { generation++ } } : require('./mcp').createMcp({
     origin: options.mcpOrigin || process.env.MCP_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL,
     password: appPassword,
     assistant,
@@ -459,7 +462,7 @@ function createAppServer(options = {}) {
     catch { return sendJson(res, 400, { error: 'Invalid URL' }) }
     const pathname = url.pathname
     try {
-      if (await mcp.handle(req, res, url) !== false) return
+      if (!options.privateTenant && await mcp.handle(req, res, url) !== false) return
     } catch {
       if (!res.headersSent) return sendJson(res, 400, { error: 'Invalid MCP request' })
       return res.end()
@@ -824,6 +827,8 @@ function createAppServer(options = {}) {
   })
 
   return {
+    account: () => state.phase === 'ready' ? state.me?.id : null,
+    get generation() { return generation },
     server,
     assistant,
     bulk,
@@ -835,7 +840,9 @@ function createAppServer(options = {}) {
   }
 }
 
-if (require.main === module) {
+if (require.main === module && process.env.AUTH_MODE === 'google') {
+  require('./multi-user').createGateway().listen(Number(process.env.PORT || 38761), process.env.HOST || '0.0.0.0')
+} else if (require.main === module) {
   const useSocket = (process.env.WA_ENGINE || (process.env.RENDER === 'true' ? 'socket' : 'browser')) === 'socket'
   const WAWebJS = useSocket ? require('./socket-client') : require('whatsapp-web.js')
   const { Client, LocalAuth } = WAWebJS

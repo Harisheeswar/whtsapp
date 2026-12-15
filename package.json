@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js && node mcp.test.js && node socket.test.js"
+    "test": "node test.js && node mcp.test.js && node socket.test.js && node multi-user.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
