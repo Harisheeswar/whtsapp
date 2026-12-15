@@ -1,0 +1,121 @@
+const assert = require('node:assert/strict')
+const { EventEmitter, once } = require('node:events')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const adapter = require('./socket-client')
+const { createAssistant } = require('./core')
+const { createAppServer } = require('./server')
+async function test() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-engine-'))
+  const b = await import('@whiskeysockets/baileys')
+  let sock,
+    sent = 0
+  const api = {
+    ...b,
+    default: (opts) => {
+      assert.equal(opts.syncFullHistory, false)
+      sock = {
+        ev: new EventEmitter(),
+        end: async () => {},
+        requestPairingCode: async () => 'TESTCODE',
+        profilePictureUrl: async () => '',
+        sendMessage: async (jid, content) => {
+          sent++
+          return {
+            key: { id: 'sent', remoteJid: jid, fromMe: true },
+            message: { conversation: content.text },
+            messageTimestamp: 101,
+          }
+        },
+      }
+      return sock
+    },
+  }
+  const client = new adapter.SocketClient(dir, api)
+  const app = createAppServer({
+    client,
+    WAWebJS: adapter,
+    port: 0,
+    host: '127.0.0.1',
+    dataDir: dir,
+    appPassword: '',
+  })
+  await app.listen()
+  const base = 'http://127.0.0.1:' + app.server.address().port + '/api/'
+  const status = async () => (await fetch(base + 'status')).json()
+  try {
+    await client.initialize()
+    sock.ev.emit('connection.update', { qr: 'test-qr' })
+    assert.equal((await status()).phase, 'qr')
+    const pair = await fetch(base + 'pair-code', {
+      method: 'POST',
+      body: JSON.stringify({ background: true, phone: '919999999999' }),
+    })
+    assert.equal(pair.status, 202)
+    assert.equal((await status()).pairingCode, 'TESTCODE')
+    const old = sock
+    await fetch(base + 'pair-cancel', { method: 'POST', body: '{}' })
+    old.ev.emit('connection.update', { qr: 'old' })
+    assert.equal((await status()).phase, 'starting')
+    sock.ev.emit('connection.update', { qr: 'new' })
+    sock.ev.emit('connection.update', { isNewLogin: true })
+    assert.equal((await status()).phase, 'authenticated')
+    sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 515 } } },
+    })
+    const previous = sock
+    for (let i = 0; i < 50 && sock === previous; i++)
+      await new Promise((r) => setTimeout(r, 50))
+    assert.notEqual(sock, previous)
+    sock.user = { id: '123:1@s.whatsapp.net', name: 'Tester' }
+    sock.ev.emit('connection.update', { connection: 'open' })
+    assert.equal((await status()).phase, 'ready')
+    const jid = '987654321@s.whatsapp.net',
+      chatId = '987654321@c.us'
+    sock.ev.emit('messaging-history.set', {
+      chats: [{ id: jid, unreadCount: 2 }],
+      contacts: [{ id: jid, name: 'Test' }],
+      messages: [
+        {
+          key: { remoteJid: jid, id: 'first' },
+          messageTimestamp: 100,
+          message: { conversation: 'Hello' },
+        },
+      ],
+    })
+    const a = createAssistant(client, { WAWebJS: adapter })
+    assert.equal((await a.getChats({ filter: 'unread' }))[0].name, 'Test')
+    assert.equal((await a.getMessages(chatId))[0].body, 'Hello')
+    assert.equal((await a.getContacts())[0].id, chatId)
+    assert.equal((await a.sendMessage({ chatId, text: 'OK' })).body, 'OK')
+    assert.equal(sent, 1)
+    assert.equal((await a.searchMessages('Hello', chatId)).length, 1)
+    for (let i = 0; i < 6000; i++)
+      client.remember({
+        key: { remoteJid: jid, id: String(i) },
+        message: { conversation: 'x'.repeat(3000) },
+        messageTimestamp: 102 + i,
+      })
+    assert.ok(client.rows.size <= 5000 && client.bytes <= 12 * 1024 * 1024)
+    sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    })
+    assert.equal((await status()).phase, 'disconnected')
+    assert.equal(client.rows.size, 0)
+    console.log(
+      'Socket adapter tests passed. Peak RSS MiB:',
+      Math.round(process.resourceUsage().maxRSS / 1024),
+    )
+  } finally {
+    await client.destroy()
+    app.server.close()
+    await fs.rm(dir, { force: true, recursive: true })
+  }
+}
+test().catch((err) => {
+  console.error(err)
+  process.exitCode = 1
+})

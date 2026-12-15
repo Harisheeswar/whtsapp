@@ -171,6 +171,9 @@ function createAppServer(options = {}) {
   }
 
   function updateState(patch) {
+    if (patch.phase && patch.phase !== state.phase && process.env.RENDER === 'true') {
+      console.log('WhatsApp phase:', patch.phase, 'Node RSS MiB:', Math.round(process.memoryUsage().rss / 1048576))
+    }
     Object.assign(state, patch)
     emitState().catch(() => {})
   }
@@ -188,7 +191,7 @@ function createAppServer(options = {}) {
     return {
       status: current.status,
       phase: current.phase,
-      canPair: !pendingStart && !stopping && ['qr', 'pairing'].includes(current.phase),
+      canPair: !pairBusy && !pendingStart && !stopping && ['qr', 'pairing'].includes(current.phase),
       qrDataUrl,
       pairingCode: current.pairingCode,
       loadingPercent: current.loadingPercent,
@@ -241,6 +244,13 @@ function createAppServer(options = {}) {
       loadingMessage: String(message || '')
     })
   })
+
+  client.on('reconnecting', code => {
+    phoneActive = false
+    updateState({ phase: 'starting', qr: '', pairingCode: '', lastError: '', me: null,
+      status: code === 515 ? 'Phone linked. Finishing setup…' : 'Reconnecting to WhatsApp…' })
+  })
+  client.on('history', () => emit('unread_count', {}))
 
   client.on('authenticated', () => {
     phoneActive = false
@@ -478,7 +488,7 @@ function createAppServer(options = {}) {
 
       // Public health & auth endpoints
       if (req.method === 'GET' && pathname === '/api/health') {
-        return sendJson(res, 200, { ok: true, phase: state.phase })
+        return sendJson(res, 200, { ok: true, phase: state.phase, engine: client.engine || 'browser' })
       }
 
       const cfg = store.getConfig()
@@ -568,23 +578,39 @@ function createAppServer(options = {}) {
           return sendJson(res, 400, { error: 'Enter 8 to 15 digits including your country code.' })
         }
         if (cancel && !phoneActive) return sendJson(res, 200, { ok: true })
+        // The website can receive codes through status/events. Keep the original
+        // synchronous response for callers that do not request background pairing.
+        const background = body.background === true
+        if (background) sendJson(res, 202, { accepted: true })
+        const reply = (status, data) => {
+          if (!background) sendJson(res, status, data)
+        }
         pairBusy = true
+        let timer
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('Pairing deadline exceeded')), 90000)
+        })
         try {
           if (cancel) {
             phoneActive = false
             updateState({ phase: 'starting', qr: '', pairingCode: '', status: 'Getting a fresh QR code…' })
-            await client.cancelPairingCode()
-            return sendJson(res, 200, { ok: true })
+            await Promise.race([client.cancelPairingCode(), timeout])
+            return reply(200, { ok: true })
           }
           phoneActive = true
           updateState({ phase: 'pairing', qr: '', pairingCode: '', status: 'Requesting a phone code…' })
-          const code = await client.requestPairingCode(phone, true)
-          if (!phoneActive || state.phase !== 'pairing') return sendJson(res, 409, { error: 'Pairing state changed.' })
+          const code = await Promise.race([client.requestPairingCode(phone, true), timeout])
+          if (!phoneActive || state.phase !== 'pairing') return reply(409, { error: 'Pairing state changed.' })
           if (!code) throw Error('Empty code')
           updateState({ pairingCode: code, status: 'Enter this code in WhatsApp on your phone.' })
-          return sendJson(res, 200, { code })
+          return reply(200, { code })
         } catch (err) {
           phoneActive = false
+          if (background && ['starting', 'pairing'].includes(state.phase)) {
+            emit('pair_error', { message: storageFailure(err)
+              ? 'WhatsApp storage was not ready. Wait for a fresh QR code.'
+              : 'Pairing failed. Wait for the new QR code before trying again.' })
+          }
           if (['starting','pairing'].includes(state.phase)) {
             // The library starts a recurring phone-code timer even if the first request fails.
             // Dispose of that browser before resuming QR mode. Never remove LocalAuth data.
@@ -593,9 +619,11 @@ function createAppServer(options = {}) {
           }
           const error = storageFailure(err) ? 'WhatsApp storage was not ready. Wait for the new QR code.' :
             'Could not switch pairing mode. Wait for a fresh QR code and try again.'
-          return sendJson(res, 503, { error })
+          return reply(503, { error })
         } finally {
+          clearTimeout(timer)
           pairBusy = false
+          if (['qr', 'pairing'].includes(state.phase)) emitState().catch(() => {})
         }
       }
 
@@ -808,8 +836,13 @@ function createAppServer(options = {}) {
 }
 
 if (require.main === module) {
-  const { Client, LocalAuth } = require('whatsapp-web.js')
-  const WAWebJS = require('whatsapp-web.js')
+  const useSocket = (process.env.WA_ENGINE || (process.env.RENDER === 'true' ? 'socket' : 'browser')) === 'socket'
+  const WAWebJS = useSocket ? require('./socket-client') : require('whatsapp-web.js')
+  const { Client, LocalAuth } = WAWebJS
+  if (process.env.RENDER === 'true' && !process.env.APP_PASSWORD?.trim()) {
+    throw Error('Set APP_PASSWORD before linking WhatsApp on Render')
+  }
+  console.log('WhatsApp connection mode:', useSocket ? 'socket' : 'browser')
   const port = Number(process.env.PORT || 38761)
   const host = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1')
   const profilePath = process.env.DATA_DIR
@@ -825,7 +858,7 @@ if (require.main === module) {
     puppeteerOpts.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH
   }
 
-  const client = new Client({
+  const client = useSocket ? new WAWebJS.SocketClient(profilePath) : new Client({
     webVersionCache: { type: 'none' },
     // The library's default claims Chrome 101 (2022). Current WhatsApp Web can
     // stall or refuse such an old browser, so identify as a current Chrome.
@@ -837,6 +870,7 @@ if (require.main === module) {
   })
 
   function prepareProfile() {
+    if (useSocket) return
     if (process.platform !== 'linux' || process.env.RENDER !== 'true' || !process.env.DATA_DIR) return
     const { recoverRenderLock } = require('./profile-lock')
     if (recoverRenderLock(path.resolve(profilePath, 'session'))) {
