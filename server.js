@@ -107,6 +107,7 @@ function createAppServer(options = {}) {
   }
 
   let pendingStart = null
+  let startedAt = 0 // set on each start; cleared once the first QR is logged
   let pairBusy = false
   let phoneActive = false
   let stopping = false
@@ -114,6 +115,7 @@ function createAppServer(options = {}) {
   function startClient(restart = false) {
     if (stopping || pendingStart || pairBusy) return false
     phoneActive = false
+    startedAt = Date.now()
     updateState({ phase: 'starting', status: restart ? 'Restarting WhatsApp…' : 'Starting WhatsApp…',
       qr: '', pairingCode: '', lastError: '' })
     pendingStart = Promise.resolve().then(async () => {
@@ -207,6 +209,10 @@ function createAppServer(options = {}) {
   client.on('qr', qr => {
     if (phoneActive || ['ready','authenticated'].includes(state.phase)) return
     if (!qr || /^(null|undefined)?,/.test(qr)) return
+    if (startedAt) {
+      console.log(`First QR code ready ${Math.round((Date.now() - startedAt) / 1000)}s after start`)
+      startedAt = 0
+    }
     updateState({
       status: 'Scan QR code with WhatsApp Linked Devices',
       phase: 'qr',
@@ -813,7 +819,10 @@ if (require.main === module) {
   const puppeteerOpts = {
     headless: true,
     timeout: AUTH_TIMEOUT_MS,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
+      // Skip browser features a headless server never uses, to start sooner
+      '--no-first-run', '--no-default-browser-check', '--no-zygote', '--disable-gpu',
+      '--disable-extensions', '--disable-background-networking']
   }
   if (process.env.PUPPETEER_EXECUTABLE_PATH) {
     puppeteerOpts.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH
