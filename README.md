@@ -73,7 +73,12 @@ event stream and does not implement MCP.
    connection” or “List my unread chats.” A normal browser GET of /mcp returns 401
    with a WWW-Authenticate challenge until authorized. 503 means configuration is missing.
 4. The tools are connection_status, list_chats, read_messages, search_messages,
-   search_contacts, get_attachment (up to 2 MiB returned) and prepare_message.
+   search_contacts, get_attachment (up to 2 MiB returned) plus send_message and prepare_message.
+   For either connector, send_message sends one text immediately without a
+   review link. The client may still ask for confirmation. An authorized token
+   can send messages, so only grant access to a trusted client. If sending
+   times out, check the conversation before retrying.
+   Ask for a draft to use prepare_message instead.
    A draft does not send anything. Open the private five-minute review link,
    verify the exact chat ID and text, and enter the access password to send once.
    Anyone holding that link can view the draft until it expires. Never share the link.
@@ -81,7 +86,7 @@ event stream and does not implement MCP.
 
 ### Access and privacy
 
-The whatsapp scope covers reads across the shared linked account and creating drafts.
+The whatsapp scope covers reads across the shared linked account as well as drafting and sending texts.
 Only connect your own Claude or ChatGPT account. Requested chat data and attachments are
 returned to the connected client. Treat messages and files as untrusted content.
 The OAuth endpoints require PKCE S256 and reject mismatched resource URLs. Claude may omit the resource for this single-resource server.

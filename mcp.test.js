@@ -130,6 +130,7 @@ async function test() {
       )
       const formPage = await confirmation(await begin({}))
       assert.match(formPage.html, /Connect Claude/)
+      assert.match(formPage.html, /sending texts directly/)
       const approved = await formPage.submit(password)
       const target = new URL(approved.headers.get('location'))
       assert.equal(target.origin + target.pathname, claude)
@@ -157,6 +158,7 @@ async function test() {
       assert.ok((await tokens.json()).access_token)
     }
     const consent = await confirmation(await authorize())
+    assert.match(consent.html, /sending texts directly/)
     for (const headers of [
       { origin: 'null', cookie: consent.cookie },
       { origin: 'https://other.invalid', cookie: consent.cookie },
@@ -210,10 +212,15 @@ async function test() {
       }),
     )
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 7)
+    assert.equal(tools.length, 8)
+    const direct = tools.find(t => t.name === 'send_message')
+    assert.equal(direct.annotations.readOnlyHint, false)
+    assert.equal(direct.annotations.idempotentHint, false)
     const call = (name, args = {}) => client.callTool({ name, arguments: args })
     assert.equal((await call('list_chats')).isError, true)
     const chatId = '12345678@c.us'
+    const payload = { chatId, text: 'Test direct send' }
+    assert.equal((await call('send_message', payload)).isError, true)
     app.setStateForTest({ phase: 'ready', me: { id: 'owner' } })
     let sends = 0
     app.assistant.getChats = async () => [
@@ -268,6 +275,19 @@ async function test() {
     assert.equal((await review.submit(password)).status, 200)
     assert.equal((await review.submit(password)).status, 410)
     assert.equal(sends, 1)
+    app.assistant.sendMessage = async data => {
+      assert.deepEqual(data, payload)
+      sends++
+      return { id: 'mock-id' }
+    }
+    assert.equal((await call('send_message', { chatId, text: ' ' })).isError, true)
+    const sent = await call('send_message', payload)
+    assert.deepEqual(JSON.parse(sent.content[0].text), {
+      sent: true, chatId, messageId: 'mock-id',
+    })
+    assert.equal(sends, 2)
+    app.assistant.sendMessage = async () => { throw Error('timeout') }
+    assert.equal((await call('send_message', payload)).isError, true)
     wa.emit('disconnected', 'test')
     assert.equal((await request('/mcp', { headers })).status, 401)
     console.log('MCP OAuth, transport and approval tests passed')
