@@ -284,12 +284,35 @@ async function runTests() {
       assert.equal((await status()).phase, 'qr')
       assert.equal((await status()).lastError, '')
 
+      const pair = (path, phone = '919999999999') => fetch(baseUrl + '/api/' + path, {
+        method: 'POST', body: JSON.stringify({ phone })
+      })
+      client.requestPairingCode = async () => { client.emit('code', 'TESTCODE'); return 'TESTCODE' }
+      client.cancelPairingCode = async () => { client.emit('qr', 'new-qr') }
+      assert.equal((await pair('pair-code','bad')).status, 400)
+      assert.equal((await pair('pair-code')).status, 200)
+      client.emit('qr', 'delayed-qr')
+      assert.equal((await status()).pairingCode, 'TESTCODE')
+      assert.equal((await status()).qrDataUrl, '')
+      assert.equal((await pair('pair-cancel')).status, 200)
+      client.emit('code', 'OLD-CODE')
+      assert.equal((await status()).phase, 'qr')
+      assert.ok((await status()).qrDataUrl.startsWith('data:image/png'))
+      assert.equal((await status()).pairingCode, '')
+      client.requestPairingCode = async () => { throw Error('Invariant Violation: Minified invariant #56367 getStorage') }
+      const failed = await pair('pair-code')
+      assert.equal(failed.status, 503)
+      assert.doesNotMatch(await failed.text(), /56367/)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal((await status()).phase, 'qr')
+
       let attempts = 0
       client.initialize = async () => { attempts++; throw 'auth timeout' }
       assert.equal(app.startClient(true), true)
       await new Promise(resolve => setImmediate(resolve))
       assert.equal(attempts, 2)
       assert.equal((await status()).phase, 'auth_failure')
+      assert.equal((await pair('pair-code')).status, 409)
       assert.match((await status()).lastError, /Restart/)
       client.initialize = async () => { client.emit('authenticated') }
       assert.equal(app.startClient(true), true)
