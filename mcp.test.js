@@ -88,6 +88,72 @@ async function test() {
           }),
       }
     }
+    const claude = 'https://claude.ai/api/mcp/auth_callback'
+    assert.equal((await register(claude + '?unexpected=1')).status, 400)
+    for (const method of [
+      'none',
+      'client_secret_post',
+      'client_secret_basic',
+    ]) {
+      const registered = await request('/oauth/register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://claude.ai',
+        },
+        body: JSON.stringify({
+          redirect_uris: [claude],
+          token_endpoint_auth_method: method,
+        }),
+      })
+      assert.equal(registered.status, 201)
+      const c = await registered.json()
+      const params = {
+        client_id: c.client_id,
+        redirect_uri: claude,
+        code_challenge,
+        code_challenge_method: 'S256',
+        state: 'test-state',
+        response_type: 'code',
+      }
+      const begin = (overrides) =>
+        request(
+          '/oauth/authorize?' +
+            new URLSearchParams({ ...params, ...overrides }),
+        )
+      assert.equal((await begin({ redirect_uri })).status, 400)
+      assert.equal(
+        (await begin({ resource: 'https://other.invalid/mcp' })).status,
+        400,
+      )
+      const formPage = await confirmation(await begin({}))
+      assert.match(formPage.html, /Connect Claude/)
+      const approved = await formPage.submit(password)
+      const target = new URL(approved.headers.get('location'))
+      assert.equal(target.origin + target.pathname, claude)
+      assert.equal(target.searchParams.get('state'), 'test-state')
+      const fields = {
+        grant_type: 'authorization_code',
+        code: target.searchParams.get('code'),
+        code_verifier,
+        redirect_uri: claude,
+        client_id: c.client_id,
+      }
+      if (method !== 'none')
+        assert.equal((await request('/oauth/token', form(fields))).status, 401)
+      const headers = {}
+      if (method === 'client_secret_post')
+        fields.client_secret = c.client_secret
+      if (method === 'client_secret_basic') {
+        delete fields.client_id
+        headers.Authorization =
+          'Basic ' +
+          Buffer.from(c.client_id + ':' + c.client_secret).toString('base64')
+      }
+      const tokens = await request('/oauth/token', { ...form(fields), headers })
+      assert.equal(tokens.status, 200)
+      assert.ok((await tokens.json()).access_token)
+    }
     const consent = await confirmation(await authorize())
     assert.equal((await consent.submit('incorrect')).status, 403)
     const result = await consent.submit(password)
