@@ -21,14 +21,24 @@ async function test() {
     async initialize() { this.emit('qr', 'test-device-' + this.id) }
     async getChats() { return [{ id: this.info.wid, name: this.info.pushname }] }
   }
-  const google = async (url, opts) => {
-    if (url.endsWith('/token')) return Response.json({ access_token: opts.body.get('code') })
-    const sub = opts.headers.Authorization.split(' ')[1]
-    return Response.json({ sub, email: sub + '@gmail.com', email_verified: true })
+  const records = new Map()
+  const users = {
+    findOne: async ({ _id }) => records.get(_id),
+    async insertOne(doc) {
+      if (records.has(doc._id) || [...records.values()].some(u => u.invitation === doc.invitation))
+        throw Object.assign(Error('duplicate'), { code: 11000 })
+      records.set(doc._id, doc)
+    },
+    async findOneAndUpdate({ _id, recovery }, patch) {
+      const user = records.get(_id)
+      if (user?.recovery === recovery) return Object.assign(user, patch.$set)
+      return null
+    },
   }
+  const invite = name => 'mock-invitation-only-' + name
   const server = createGateway({ MCP_PUBLIC_URL: origin, DATA_DIR: dir,
-    GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'test-only',
-    GOOGLE_ALLOWED_EMAILS: 'alice@gmail.com,bob@gmail.com' }, google, { SocketClient })
+    REGISTRATION_CODES: [invite('alice'), invite('bob')].join(',') },
+    { users, secret: crypto.randomUUID() }, { SocketClient })
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   const base = 'http://127.0.0.1:' + server.address().port
   const client = new Client({ name: 'test', version: '1' })
@@ -36,19 +46,24 @@ async function test() {
   const get = (path, cookie = '') => fetch(base + path, { redirect: 'manual', headers: { cookie, "x-wa-tab": tabs.get(cookie) || "" } })
   const post = (path, body, cookie = '') => fetch(base + path, { method: 'POST', body,
     redirect: 'manual', headers: { cookie, origin, "x-wa-tab": tabs.get(cookie) || "", ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}) } })
+  const password = 'local-only-password'
+  const account = (action, username, code = '', secret = password) =>
+    post('/account/' + action, new URLSearchParams({ username, password: secret, code }))
+  const recoveries = new Map()
   async function login(name) {
-    const start = await get('/auth/google')
-    const state = new URL(start.headers.get('location')).searchParams.get('state')
-    const path = '/auth/google/callback?state=' + state + '&code=' + name
-    assert.equal((await get(path)).status, 403)
-    const cookie = start.headers.get('set-cookie').split(';')[0]
-    const res = await get(path, cookie)
-    assert.equal((await get(path, cookie)).status, 403)
-    if (name === 'other') return assert.equal(res.status, 403)
-    return res.headers.getSetCookie()[1].split(';')[0]
+    const registered = await account('register', name, invite(name))
+    assert.equal(registered.status, 201)
+    const recovery = (await registered.text()).match(/<code>([^<]+)<\/code>/)[1]
+    recoveries.set(name, recovery)
+    assert.ok(!JSON.stringify(records.get(name)).includes(recovery))
+    assert.ok(!JSON.stringify(records.get(name)).includes(password))
+    const res = await account('login', name)
+    assert.equal(res.status, 303)
+    return res.headers.getSetCookie()[0].split(';')[0]
   }
   try {
-    await login('other')
+    assert.match(await (await get('/')).text(), /Forgot password/)
+    assert.equal((await account('register', 'stranger', 'invalid')).status, 403)
     assert.equal((await get('/api/chats')).status, 401)
     const a = await login('alice'), b = await login('bob')
     for (const user of [a, b]) tabs.set(user, (await (await get('/api/auth/check', user)).json()).tab)
@@ -83,12 +98,19 @@ async function test() {
     await client.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers } }))
     const result = await client.callTool({ name: 'list_chats', arguments: {} })
     assert.equal(JSON.parse(result.content[0].text).chats[0].name, 'User 1')
-    devices[0].emit('disconnected', 'test')
+    assert.equal((await account('register', 'other', invite('bob'))).status, 403)
+    const recovery = recoveries.get('alice')
+    const reset = () => account('reset', 'alice', recovery, 'new-test-password')
+    assert.equal((await reset()).status, 200)
+    assert.equal((await reset()).status, 403)
+    assert.equal((await account('login', 'alice')).status, 403)
+    assert.equal((await account('login', 'alice', '', 'new-test-password')).status, 303)
+    assert.equal((await get('/api/status', a)).status, 401)
     assert.equal((await fetch(base + '/mcp', { headers })).status, 401)
     await post('/api/auth/logout', '{}', a)
     assert.equal((await get('/api/status', a)).status, 401)
     assert.equal((await status(b)).me.name, 'User 2')
-    console.log('Google gateway and two-user MCP isolation passed')
+    console.log('Account recovery and two-user MCP isolation passed')
   } finally {
     await client.close()
     server.close()

@@ -155,7 +155,7 @@ function createMcp({ origin, password, assistant: defaultAssistant, account: def
     button{background:#006d56;color:white;cursor:pointer}button:last-child{background:white;color:#143b34}</style>
     <main><strong>WhatsApp Tool</strong><h1>${title}</h1>${description}
     <form method="post" action="/oauth/confirm"><input type="hidden" name="nonce" value="${nonce}">
-    ${identify ? '<p>Signed in as ' + escapeHtml(details.tenant.email) + '</p>' : '<label>Access password<input type="password" name="password" required autocomplete="current-password"></label>'}
+    ${identify ? '<p>Signed in as ' + escapeHtml(details.tenant.username) + '</p>' : '<label>Access password<input type="password" name="password" required autocomplete="current-password"></label>'}
     <button name="choice" value="yes">${title}</button> <button name="choice" value="no" formnovalidate>Cancel</button></form></main></html>`)
   }
 

@@ -109,25 +109,34 @@ Photos load as chat rows appear. Initials remain when photos are private or unav
 For MCP, follow list_chats.nextOffset until null. Increase read_messages offset by
 the page size for older messages. get_profile_picture returns a private temporary URL.
 
-## Invite-only Google mode
+## Individual accounts on one server
 
-Use one server process on a private data directory. Start with two invited users.
-Each signed-in account creates a WhatsApp socket and its own in-memory history cache.
-Capacity depends on memory and history size. This mode uses per-user files under
-DATA_DIR/users, keyed by the hash of Google's stable subject identifier. Treat
-these directories as secrets. Without a persistent disk each deployment can
-require fresh phone pairing. There is no MongoDB dependency or automatic migration
-of the old shared profile.
+Use AUTH_MODE=accounts to replace the shared web password. This mode uses
+MongoDB for registration, salted scrypt password hashes, hashed recovery and
+invitation codes, random profile identifiers and a private MCP signing key.
+No Google account, email provider or SMS is needed.
 
-1. Create a Google web OAuth client. Register the exact HTTPS origin followed by
-   /auth/google/callback as its authorized redirect URI.
-2. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET privately in the service environment.
-   Set GOOGLE_ALLOWED_EMAILS to a comma-separated list of invited Google addresses.
-   Set MCP_PUBLIC_URL to the HTTPS origin and AUTH_MODE to google. Deploy the new code.
-   Google mode ignores APP_PASSWORD. Remove it after verifying Google login.
-3. Each user signs in on the website, pairs their own phone, then connects Claude
-   or ChatGPT using /mcp from the same signed-in browser. Check the email on the
-   consent form. Authorized connectors can read and send directly.
-4. Lock signs out the browser. Disconnect WhatsApp to invalidate that user's
-   connectors. Browser sessions last up to a day. Process restarts clear all
-   browser and MCP sessions. Remove an email and restart to withdraw an invitation.
+1. Set MONGODB_URI privately on Render. Use a dedicated database user with
+   read/write access to whatsapp_helper. Keep the connection string out of Git,
+   screenshots and chat. Allow the Render service's outbound addresses.
+2. Set REGISTRATION_CODES to comma-separated random secrets, one per person.
+   Use at least 16 characters each. Generate each independently with a password
+   manager. Never use the shared app password. A unique index enforces one account
+   per code. Removing unused codes stops those invitations.
+3. Keep MCP_PUBLIC_URL set to your HTTPS origin. Set AUTH_MODE to accounts when
+   ready to deploy. The server refuses to start in this mode without MongoDB.
+   The old mode remains available for rollback with APP_PASSWORD until removed.
+4. Open the website, choose Register, and store the one-time recovery code
+   privately. Forgot password requires the username and recovery code and
+   issues a replacement. Reset invalidates the user's browser and connector
+   sessions. Losing both the code and password prevents self-service recovery.
+5. Each person signs in, links their own WhatsApp phone and connects Claude
+   or ChatGPT using /mcp in the signed-in browser. Check the username on the
+   consent screen. Authorized connectors can read and send directly.
+
+Run a single instance. MAX_ACTIVE_USERS defaults to two loaded WhatsApp clients
+per process. Lock signs out the browser while WhatsApp stays linked. Restarting
+clears browser sessions and MCP grants. The WhatsApp device keys and settings
+remain separate files under DATA_DIR/users and need a persistent disk to
+survive instance replacement. MongoDB does not store WhatsApp keys or messages.
+Protect both storage locations. No shared WhatsApp profile is migrated.

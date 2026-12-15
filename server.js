@@ -828,6 +828,7 @@ function createAppServer(options = {}) {
 
   return {
     account: () => state.phase === 'ready' ? state.me?.id : null,
+    revokeConnectors: () => mcp.reset(),
     get generation() { return generation },
     server,
     assistant,
@@ -840,8 +841,13 @@ function createAppServer(options = {}) {
   }
 }
 
-if (require.main === module && process.env.AUTH_MODE === 'google') {
-  require('./multi-user').createGateway().listen(Number(process.env.PORT || 38761), process.env.HOST || '0.0.0.0')
+if (require.main === module && process.env.AUTH_MODE === 'accounts') {
+  require('./accounts').openAccounts(process.env).then(db => {
+    require('./multi-user').createGateway(process.env, db).listen(Number(process.env.PORT || 38761), process.env.HOST || '0.0.0.0')
+  }).catch(() => {
+    console.error('Unable to start account service. Check MongoDB and HTTPS origin settings.')
+    process.exit(1)
+  })
 } else if (require.main === module) {
   const useSocket = (process.env.WA_ENGINE || (process.env.RENDER === 'true' ? 'socket' : 'browser')) === 'socket'
   const WAWebJS = useSocket ? require('./socket-client') : require('whatsapp-web.js')
