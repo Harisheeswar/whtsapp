@@ -34,22 +34,64 @@ function screen(name) {
     show(id, id === name)
 }
 async function api(path, body, method = body ? 'POST' : 'GET') {
-  const res = await fetch('/api/' + path, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: JSON.stringify(body),
-  })
+  const label = path.split(/[/?]/)[0]
+  let res
+  try {
+    res = await fetch('/api/' + path, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(method === 'GET' ? 30000 : 120000),
+      method,
+      headers: {
+        Accept: 'application/json',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: JSON.stringify(body),
+    })
+  } catch {
+    throw Error(
+      'Connection lost during ' + label + '. Check the result before retrying.',
+    )
+  }
+  if (!res.headers.get('content-type')?.includes('application/json'))
+    throw Error(
+      'Unexpected response for ' +
+        label +
+        ' (HTTP ' +
+        res.status +
+        '). Check the connection.',
+    )
   if (res.status === 401 && path !== 'auth/login') {
     stream?.close()
     screen('loginScreen')
     location.reload()
     throw Error('Session expired')
   }
-  if (!res.headers.get('content-type')?.includes('application/json'))
-    throw Error('Server unavailable. Please retry.')
   const data = await res.json()
   if (!res.ok) throw Error(data.error || 'Request failed')
   return data
+}
+let pollTimer,
+  pollFailures = 0,
+  stateRevision = 0
+function pollPairing(delay = 5000) {
+  clearTimeout(pollTimer)
+  if (ready || !lastState) return
+  pollTimer = setTimeout(async () => {
+    if (document.hidden) return
+    const revision = stateRevision
+    try {
+      const next = await api('status')
+      if (revision === stateRevision && !ready) renderState(next)
+    } catch (err) {
+      if (revision !== stateRevision || ready) return
+      pollFailures++
+      $('authStatusText').textContent = err.message + ' Reconnecting…'
+      show('qrBox', false)
+      show('pairCodeDisplay', false)
+      $('requestPairBtn').disabled = $('togglePairModeBtn').disabled = true
+      pollPairing(Math.min(15000, 2000 * pollFailures))
+    }
+  }, delay)
 }
 async function boot() {
   const check = await api('auth/check')
@@ -70,6 +112,9 @@ async function boot() {
   stream?.close()
   stream = new EventSource('/api/events')
   stream.addEventListener('state', (e) => renderState(JSON.parse(e.data)))
+  stream.addEventListener('pair_error', (e) =>
+    toast(JSON.parse(e.data).message),
+  )
   stream.addEventListener('bulk_update', (e) => track(JSON.parse(e.data)))
   for (const type of [
     'message',
@@ -79,16 +124,20 @@ async function boot() {
     'unread_count',
   ])
     stream.addEventListener(type, () => scheduleRefresh())
-  stream.onerror = run(async () => {
-    if (!(await api('auth/check')).authenticated) location.reload()
-    else if (stream.readyState === EventSource.CLOSED) setTimeout(start, 4000)
-  })
+  const current = stream
+  stream.onerror = () => {
+    if (current !== stream) return
+    if (!ready) pollPairing(1000)
+    if (current.readyState === EventSource.CLOSED) {
+      setTimeout(() => {
+        if (current === stream) start()
+      }, 5000)
+    }
+  }
 }
-// If the live stream stalls, the screen must not stay on an old step.
-setInterval(() => {
-  if (ready || document.hidden || !lastState) return
-  api('status').then(renderState).catch(() => {})
-}, 4000)
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && lastState && !ready) pollPairing(0)
+})
 async function start() {
   try {
     await boot()
@@ -116,9 +165,12 @@ $('loginForm').onsubmit = async (e) => {
 }
 let lastPairPhase
 function renderState(state) {
+  stateRevision++
+  pollFailures = 0
   lastState = state
   const wasReady = ready
   ready = state.phase === 'ready'
+  pollPairing()
   if (wasReady && !ready) {
     location.reload()
     return
@@ -133,7 +185,11 @@ function renderState(state) {
     return
   }
   if (state.phase === 'pairing') phoneMode = true
-  if (state.phase !== 'pairing' && (state.phase !== 'qr' || lastPairPhase === 'pairing')) phoneMode = false
+  if (
+    state.phase !== 'pairing' &&
+    (state.phase !== 'qr' || lastPairPhase === 'pairing')
+  )
+    phoneMode = false
   lastPairPhase = state.phase
   $('requestPairBtn').disabled = switching || !state.canPair
   $('togglePairModeBtn').disabled = switching || !state.canPair
@@ -156,11 +212,11 @@ async function switchPairing(path, body) {
   switching = true
   renderState(lastState)
   try {
-    await api(path, body)
+    await api(path, { ...body, background: true })
   } finally {
     switching = false
-    renderState(lastState)
-    renderState(await api('status'))
+    // Reconcile dropped replies with a read. Never auto-repeat a pairing request.
+    if (!ready) pollPairing(300)
   }
 }
 click('togglePairModeBtn', async () => {
@@ -179,6 +235,7 @@ click('stopAuthBtn', async () => {
   if (confirm('Stop this helper for all connected browsers?')) {
     await api('stop', {})
     stream.close()
+    clearTimeout(pollTimer)
     screen('startup')
     $('startup').textContent = 'Helper stopped. Reload to reconnect.'
   }

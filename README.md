@@ -1,5 +1,14 @@
 # WhatsApp Web Tool
 
+## Render connection mode
+
+Render defaults to the Baileys socket client to avoid running Chromium on a 512 MiB service. Set WA_ENGINE=browser to opt back into Chromium on a larger instance. Local startup defaults to browser mode. APP_PASSWORD is required on Render. Both modes use unofficial WhatsApp clients and may stop working after upstream changes.
+
+Link the new device once using QR or a phone code. The socket session is separate from the existing browser profile, under DATA_DIR/profile/socket-auth on Docker. It is sensitive. Keep it out of Git and logs. Free instances without a persistent disk can require a new link after replacement. Recent chat history is held in memory (up to 5,000 messages or 12 MiB of serialized rows). Search covers synchronized messages only. Older history and detailed receipts or group information may be incomplete.
+
+GET /api/health reports the active engine and phase. A qr phase means the service is waiting for a scan. Only ready indicates a connected account.
+
+
 See [setup and deployment](README.txt) and the [Render blueprint](render.yaml).
 Run `npm ci`, then `npm test` and `npm start`. Deploy the entire repository, including
 both files under [public](public). The Docker image copies them from the build context.

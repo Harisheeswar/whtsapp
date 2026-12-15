@@ -1,0 +1,565 @@
+// Adapter for small Render instances. Browser mode remains available locally.
+const { EventEmitter } = require('node:events')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+
+const local = (jid) =>
+  String(jid || '')
+    .replace(/:\d+@/, '@')
+    .replace(/@s\.whatsapp\.net$/, '@c.us')
+const remote = (id) => local(id).replace(/@c\.us$/, '@s.whatsapp.net')
+const wid = (id) => ({ _serialized: local(id), user: local(id).split('@')[0] })
+const supported = (id) => /^[\d-]+@(c\.us|g\.us|lid)$/.test(id)
+const stamp = (row) => Number(row.messageTimestamp || 0)
+const ref = (key) => local(key.remoteJid) + '_' + key.id
+const silent = {
+  level: 'silent',
+  child() {
+    return this
+  },
+  trace() {},
+  debug() {},
+  info() {},
+  warn() {},
+  error() {},
+  fatal() {},
+}
+class MessageMedia {
+  constructor(mimetype, data, filename) {
+    Object.assign(this, { mimetype, data, filename })
+  }
+}
+class Poll {
+  constructor(name, values, options) {
+    this.poll = {
+      name,
+      values,
+      selectableCount: options.allowMultipleAnswers ? 0 : 1,
+    }
+  }
+}
+class Location {
+  constructor(degreesLatitude, degreesLongitude, options) {
+    this.location = { degreesLatitude, degreesLongitude, ...options }
+  }
+}
+
+class SocketClient extends EventEmitter {
+  constructor(root, lib) {
+    super()
+    this.engine = 'socket'
+    this.dir = path.join(root, 'socket-auth')
+    this.lib = lib
+    this.generation = 0
+    this.retries = 0
+    this.pendingSave = Promise.resolve()
+    this.resetCache()
+  }
+  resetCache() {
+    this.chats = new Map()
+    this.contacts = new Map()
+    this.rows = new Map()
+    this.bytes = 0
+    this.info = null
+  }
+  async initialize() {
+    this.retries = 0
+    await this.connect()
+  }
+  async connect() {
+    const generation = ++this.generation
+    clearTimeout(this.timer)
+    clearTimeout(this.codeExpiry)
+    this.phone = false
+    const lib = (this.lib ||= await import('@whiskeysockets/baileys'))
+    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 })
+    await this.pendingSave
+    const { state, saveCreds } = await lib.useMultiFileAuthState(this.dir)
+    if (generation !== this.generation) return
+    if (!state.creds.account && !state.creds.signalIdentities?.length) {
+      this.resetCache()
+      // Discard the unfinished phone-code request, never a linked device.
+      if (state.creds.pairingCode) {
+        delete state.creds.pairingCode
+        delete state.creds.me
+        await saveCreds()
+        if (generation !== this.generation) return
+      }
+    }
+    const sock = (this.sock = lib.default({
+      auth: state,
+      logger: silent,
+      browser: lib.Browsers.ubuntu('Chrome'),
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+      emitOwnEvents: false,
+      connectTimeoutMs: 45000,
+      defaultQueryTimeoutMs: 45000,
+      getMessage: async (key) => this.rows.get(ref(key))?.row.message,
+    }))
+    const on = (name, handler) =>
+      sock.ev.on(name, (data) => {
+        if (this.generation !== generation || this.sock !== sock) return
+        try {
+          handler(data)
+        } catch {
+          console.warn('WhatsApp event could not be processed:', name)
+        }
+      })
+    on('creds.update', () => {
+      this.pendingSave = this.pendingSave
+        .then(saveCreds)
+        .catch(() => this.emit('auth_failure', 'Session storage unavailable'))
+    })
+    on(
+      'connection.update',
+      ({ connection, qr, lastDisconnect, isNewLogin }) => {
+        if (qr && !this.phone) this.emit('qr', qr)
+        if (isNewLogin) {
+          clearTimeout(this.codeExpiry)
+          this.phone = false
+          this.emit('authenticated')
+        }
+        if (connection === 'open') {
+          this.retries = 0
+          clearTimeout(this.codeExpiry)
+          this.phone = false
+          this.info = {
+            wid: wid(sock.user.id),
+            pushname: sock.user.name,
+            platform: 'socket',
+          }
+          this.emit('ready')
+        }
+        if (connection !== 'close') return
+        this.sock = null
+        clearTimeout(this.codeExpiry)
+        const code = Number(lastDisconnect?.error?.output?.statusCode || 0)
+        console.log('WhatsApp socket closed, status:', code)
+        if (code === 401) {
+          this.resetCache()
+          this.emit('disconnected', 'Device unlinked. Restart to pair.')
+          this.removeAuth()
+          return
+        }
+        if ([403, 411, 440, 500].includes(code) || this.retries >= 5) {
+          this.emit(
+            'disconnected',
+            'Connection closed (' +
+              code +
+              '). Check Linked Devices and restart.',
+          )
+          return
+        }
+        // A 515 after pairing is the normal transition to an authenticated socket.
+        this.emit('reconnecting', code)
+        const delay =
+          code === 515 ? 500 : Math.min(2000 * 2 ** this.retries, 30000)
+        this.retries++
+        this.timer = setTimeout(() => {
+          if (generation === this.generation)
+            this.connect().catch(() =>
+              this.emit('auth_failure', 'Reconnect failed'),
+            )
+        }, delay)
+      },
+    )
+    const contacts = (items) => {
+      for (const c of items || []) {
+        const id = local(c.id)
+        if (!supported(id)) continue
+        const name =
+          c.name ||
+          c.notify ||
+          c.verifiedName ||
+          this.contacts.get(id)?.name ||
+          wid(id).user
+        this.contacts.set(id, {
+          id: wid(id),
+          name,
+          number: local(c.phoneNumber || id).split('@')[0],
+          isWAContact: true,
+          isGroup: id.endsWith('@g.us'),
+          isMe: id === this.info?.wid._serialized,
+        })
+        if (this.chats.has(id)) this.chats.get(id).name = name
+      }
+    }
+    const chats = (items) => {
+      for (const c of items || []) {
+        const id = local(c.id)
+        if (!supported(id)) continue
+        const chat = this.chat(id)
+        chat.name =
+          c.name || c.subject || this.contacts.get(id)?.name || chat.name
+        chat.timestamp = Math.max(
+          chat.timestamp,
+          Number(c.conversationTimestamp || 0),
+        )
+        if (c.unreadCount != null) chat.unreadCount = Math.max(0, c.unreadCount)
+        if (c.archived != null) chat.archived = !!c.archived
+        if (c.pinned != null) chat.pinned = !!c.pinned
+        if (c.muteEndTime != null)
+          chat.isMuted = Number(c.muteEndTime) > Date.now() / 1000
+      }
+      this.emit('unread_count', {})
+    }
+    on('contacts.upsert', contacts)
+    on('contacts.update', contacts)
+    on('chats.upsert', chats)
+    on('chats.update', chats)
+    on('groups.upsert', chats)
+    on('groups.update', chats)
+    on('chats.delete', (ids) => ids.forEach((id) => this.drop(local(id), true)))
+    on('messaging-history.set', (data) => {
+      contacts(data.contacts)
+      chats(data.chats)
+      for (const row of data.messages || []) this.remember(row)
+      this.emit('history')
+    })
+    on('messages.upsert', ({ messages, type }) => {
+      for (const row of messages) {
+        const msg = this.remember(row)
+        if (msg && type === 'notify') this.emit('message_create', msg)
+      }
+    })
+    on('messages.update', (updates) => {
+      for (const { key, update } of updates) {
+        const item = this.rows.get(ref(key))
+        if (!item) continue
+        if (update.message === null) {
+          this.forget(ref(key))
+          this.emit('message_revoke_everyone', this.wrap(item.row))
+          continue
+        }
+        if (update.status != null) {
+          item.row.status = update.status
+          const msg = this.wrap(item.row)
+          this.emit('message_ack', msg, msg.ack)
+        }
+        if (update.message) {
+          const msg = this.remember({ ...item.row, ...update })
+          if (msg) this.emit('message_edit', msg, msg.body)
+        }
+      }
+    })
+    on('messages.delete', (data) => {
+      if (data.all) this.drop(local(data.jid))
+      else for (const key of data.keys || []) this.forget(ref(key))
+      this.emit('history')
+    })
+  }
+  async destroy() {
+    ++this.generation
+    clearTimeout(this.timer)
+    clearTimeout(this.codeExpiry)
+    const sock = this.sock
+    this.sock = null
+    this.phone = false
+    if (sock) await sock.end(undefined)
+    await this.pendingSave
+  }
+  removeAuth() {
+    this.pendingSave = this.pendingSave
+      .then(() => fs.rm(this.dir, { recursive: true, force: true }))
+      .catch(() =>
+        this.emit('auth_failure', 'Could not clear unlinked session'),
+      )
+    return this.pendingSave
+  }
+  async logout() {
+    if (this.sock) await this.sock.logout()
+    await this.destroy()
+    this.resetCache()
+    await this.removeAuth()
+  }
+  async requestPairingCode(phone) {
+    if (!this.sock || this.info?.wid?.user)
+      throw Error('Device already linked or offline')
+    this.phone = true
+    const sock = this.sock
+    const code = await sock.requestPairingCode(phone)
+    if (sock !== this.sock || !this.phone) throw Error('Connection changed')
+    clearTimeout(this.codeExpiry)
+    this.codeExpiry = setTimeout(() => {
+      if (this.phone && this.sock === sock) {
+        this.emit('reconnecting', 0)
+        this.cancelPairingCode().catch(() =>
+          this.emit('auth_failure', 'Pairing expired'),
+        )
+      }
+    }, 180000)
+    return code
+  }
+  async cancelPairingCode() {
+    await this.destroy()
+    await this.initialize()
+  }
+  chat(id) {
+    if (!supported(id)) throw Error('Invalid WhatsApp chat')
+    if (!this.chats.has(id))
+      this.chats.set(id, {
+        id: wid(id),
+        name: this.contacts.get(id)?.name || wid(id).user,
+        isGroup: id.endsWith('@g.us'),
+        unreadCount: 0,
+        timestamp: 0,
+      })
+    return this.chats.get(id)
+  }
+  forget(key) {
+    const item = this.rows.get(key)
+    if (!item) return
+    this.bytes -= item.size
+    this.rows.delete(key)
+    const chat = this.chats.get(local(item.row.key.remoteJid))
+    if (chat?.latest === key) chat.latest = null
+  }
+  drop(id, remove = false) {
+    for (const [key, { row }] of this.rows)
+      if (local(row.key.remoteJid) === id) this.forget(key)
+    if (remove) this.chats.delete(id)
+  }
+  remember(row) {
+    const id = local(row?.key?.remoteJid)
+    if (
+      !supported(id) ||
+      !row.key.id ||
+      !row.message ||
+      row.message.protocolMessage
+    )
+      return
+    const key = ref(row.key),
+      chat = this.chat(id)
+    const size = Buffer.byteLength(JSON.stringify(row))
+    if (size > 1024 * 1024) return
+    this.forget(key)
+    this.rows.set(key, { row, size })
+    this.bytes += size
+    while (this.rows.size > 5000 || this.bytes > 12 * 1024 * 1024)
+      this.forget(this.rows.keys().next().value)
+    if (stamp(row) >= chat.timestamp) {
+      chat.latest = key
+      chat.timestamp = stamp(row)
+    }
+    if (
+      !chat.isGroup &&
+      !row.key.fromMe &&
+      row.pushName &&
+      !this.contacts.has(id)
+    )
+      chat.name = row.pushName
+    return this.wrap(row)
+  }
+  wrap(row) {
+    const { key } = row,
+      id = local(key.remoteJid),
+      jid = key.remoteJid
+    const content = this.lib.normalizeMessageContent(row.message) || {}
+    const kind = this.lib.getContentType(content) || 'unknown'
+    const payload = content[kind]
+    const own = this.info?.wid._serialized
+    const ctx = payload?.contextInfo
+    const star = (flag) =>
+      this.sock.star(jid, [{ id: key.id, fromMe: key.fromMe }], flag)
+    const pin = (type, time) =>
+      this.sock.sendMessage(jid, { pin: { key, type, time } })
+    return {
+      id: { _serialized: ref(key), remote: id },
+      fromMe: !!key.fromMe,
+      from: key.fromMe ? own : id,
+      to: key.fromMe ? id : own,
+      timestamp: stamp(row),
+      author: local(key.participant) || null,
+      ack: row.status == null ? null : Number(row.status) - 1,
+      type: ['conversation', 'extendedTextMessage'].includes(kind)
+        ? 'chat'
+        : kind.replace(/Message$/, ''),
+      body:
+        content.conversation ||
+        payload?.text ||
+        payload?.caption ||
+        payload?.name ||
+        '',
+      hasMedia: /^(image|audio|video|document|sticker)Message$/.test(kind),
+      hasQuotedMsg: !!ctx?.stanzaId,
+      getQuotedMessage: () => this.getMessageById(id + '_' + ctx.stanzaId),
+      react: (text) => this.sock.sendMessage(jid, { react: { text, key } }),
+      edit: async (text) => {
+        await this.sock.sendMessage(jid, { edit: key, text })
+        return this.remember({ ...row, message: { conversation: text } })
+      },
+      delete: async (everyone) => {
+        if (everyone) await this.sock.sendMessage(jid, { delete: key })
+        else
+          await this.sock.chatModify(
+            { deleteForMe: { key, deleteMedia: false, timestamp: stamp(row) } },
+            jid,
+          )
+        this.forget(ref(key))
+      },
+      star: () => star(true),
+      unstar: () => star(false),
+      pin: (seconds) => pin(1, seconds),
+      unpin: () => pin(2, 0),
+      forward: (target) =>
+        this.sock.sendMessage(remote(target), { forward: row }),
+      getInfo: async () =>
+        Object.fromEntries(
+          ['delivery', 'read', 'played'].map((k) => [
+            k,
+            (row.userReceipt || [])
+              .filter((r) => r[k + 'Timestamp'])
+              .map((r) => ({
+                id: wid(r.userJid),
+                t: Number(r[k + 'Timestamp']),
+              })),
+          ]),
+        ),
+      downloadMedia: async () => {
+        const stream = await this.lib.downloadMediaMessage(row, 'stream', {})
+        const parts = []
+        let bytes = 0
+        for await (const part of stream) {
+          bytes += part.length
+          if (bytes > 18 * 1024 * 1024) throw Error('Attachment exceeds 18 MiB')
+          parts.push(part)
+        }
+        return {
+          data: Buffer.concat(parts).toString('base64'),
+          mimetype: payload.mimetype,
+          filename: payload.fileName,
+          filesize: bytes,
+        }
+      },
+    }
+  }
+  async getChats() {
+    return [...this.chats.values()].map((c) => ({
+      ...c,
+      lastMessage: this.rows.has(c.latest)
+        ? this.wrap(this.rows.get(c.latest).row)
+        : null,
+    }))
+  }
+  messages(id) {
+    return [...this.rows.values()]
+      .map((i) => i.row)
+      .filter((r) => !id || local(r.key.remoteJid) === id)
+      .sort((a, b) => stamp(a) - stamp(b))
+  }
+  async modify(id, patch) {
+    const lastMessages = this.messages(id).slice(-1)
+    if (!lastMessages.length)
+      throw Error('Wait for the latest chat message to sync.')
+    await this.sock.chatModify({ ...patch, lastMessages }, remote(id))
+    return true
+  }
+  async getChatById(id) {
+    const presence = (mode) => this.sock.sendPresenceUpdate(mode, remote(id))
+    const clear = async (remove) => {
+      await this.modify(id, remove ? { delete: true } : { clear: true })
+      this.drop(id, remove)
+      return true
+    }
+    return {
+      ...this.chat(id),
+      fetchMessages: async ({ limit }) =>
+        this.messages(id)
+          .slice(-limit)
+          .map((r) => this.wrap(r)),
+      clearMessages: () => clear(false),
+      delete: () => clear(true),
+      sendStateTyping: () => presence('composing'),
+      sendStateRecording: () => presence('recording'),
+      clearState: () => presence('paused'),
+    }
+  }
+  async getContacts() {
+    return [...this.contacts.values()]
+  }
+  async getContactById(id) {
+    return this.contacts.get(id)
+  }
+  async getMessageById(id) {
+    const item = this.rows.get(id)
+    return item ? this.wrap(item.row) : null
+  }
+  async searchMessages(q, { chatId, limit }) {
+    return this.messages(chatId)
+      .reverse()
+      .map((r) => this.wrap(r))
+      .filter((m) => m.body.toLowerCase().includes(q.toLowerCase()))
+      .slice(0, limit)
+  }
+  async getNumberId(phone) {
+    const found = (await this.sock.onWhatsApp(phone))?.find((r) => r.exists)
+    return found ? wid(found.jid) : null
+  }
+  async getProfilePicUrl(id) {
+    return this.sock.profilePictureUrl(remote(id), 'preview')
+  }
+  async sendMessage(id, body, opts = {}) {
+    const jid = remote(id)
+    let content = body
+    if (typeof body === 'string') content = { text: body, linkPreview: null }
+    if (body instanceof MessageMedia) {
+      const type = body.mimetype.split('/')[0]
+      const field =
+        opts.sendMediaAsDocument || !['image', 'video', 'audio'].includes(type)
+          ? 'document'
+          : type
+      content = {
+        [field]: Buffer.from(body.data, 'base64'),
+        mimetype: body.mimetype,
+        fileName: body.filename || 'attachment',
+        caption: opts.caption,
+        ptt: !!opts.sendAudioAsVoice,
+        viewOnce: !!opts.isViewOnce,
+      }
+    }
+    const sent = await this.sock.sendMessage(jid, content, {
+      quoted: this.rows.get(opts.quotedMessageId)?.row,
+    })
+    if (!sent) throw Error('WhatsApp did not confirm the message')
+    const msg = this.remember(sent)
+    if (msg) this.emit('message_create', msg)
+    return msg || this.wrap(sent)
+  }
+  async sendSeen(id) {
+    const keys = this.messages(id)
+      .filter((m) => !m.key.fromMe)
+      .slice(-50)
+      .map((m) => m.key)
+    if (keys.length) await this.sock.readMessages(keys)
+    this.chat(id).unreadCount = 0
+    return true
+  }
+  markChatUnread(id) {
+    return this.modify(id, { markRead: false })
+  }
+  archiveChat(id) {
+    return this.modify(id, { archive: true })
+  }
+  unarchiveChat(id) {
+    return this.modify(id, { archive: false })
+  }
+  async pinChat(id) {
+    await this.sock.chatModify({ pin: true }, remote(id))
+    return true
+  }
+  async unpinChat(id) {
+    await this.sock.chatModify({ pin: false }, remote(id))
+    return true
+  }
+  muteChat(id, until) {
+    return this.sock.chatModify({ mute: until?.getTime() || -1 }, remote(id))
+  }
+  unmuteChat(id) {
+    return this.sock.chatModify({ mute: null }, remote(id))
+  }
+  createGroup(title, ids) {
+    return this.sock.groupCreate(title, ids.map(remote))
+  }
+}
+module.exports = { SocketClient, MessageMedia, Poll, Location }
