@@ -404,6 +404,9 @@ class SocketClient extends EventEmitter {
     const content = this.lib.normalizeMessageContent(row.message) || {}
     const kind = this.lib.getContentType(content) || 'unknown'
     const payload = content[kind]
+    const restricted = !!(payload?.viewOnce || row.message.viewOnceMessage ||
+      row.message.viewOnceMessageV2 || row.message.viewOnceMessageV2Extension ||
+      row.message.ephemeralMessage || payload?.contextInfo?.expiration)
     const own = this.info?.wid._serialized
     const ctx = payload?.contextInfo
     const star = (flag) =>
@@ -427,6 +430,10 @@ class SocketClient extends EventEmitter {
         payload?.caption ||
         payload?.name ||
         '',
+      filename: payload?.fileName,
+      mimetype: payload?.mimetype,
+      filesize: Number(payload?.fileLength || 0),
+      restricted,
       hasMedia: /^(image|audio|video|document|sticker)Message$/.test(kind),
       hasQuotedMsg: !!ctx?.stanzaId,
       getQuotedMessage: () => this.getMessageById(id + '_' + ctx.stanzaId),

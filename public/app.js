@@ -179,6 +179,7 @@ function renderState(state) {
     location.reload()
     return
   }
+  if (!ready) clearPreviews()
   screen(ready ? 'appShell' : 'authScreen')
   if (ready) {
     if (state.me) avatar($('meAvatar'), state.me)
@@ -380,6 +381,7 @@ async function loadChats() {
   show('totalUnreadPill', n > 0)
 }
 function select(c) {
+  clearPreviews()
   chat = c
   historyOffset = 0
   limit = 40
@@ -426,6 +428,82 @@ $('chatSearchInput').onkeydown = run(async (e) => {
   if (!results.length) $('globalSearchList').textContent = 'No results'
 })
 click('closeGlobalSearchBtn', () => show('globalSearchPanel', false))
+const previews = new Map()
+function discardPreview(id) {
+  const entry = previews.get(id)
+  entry.observer?.disconnect()
+  if (entry.url) URL.revokeObjectURL(entry.url)
+  previews.delete(id)
+}
+function clearPreviews() {
+  for (const id of previews.keys()) discardPreview(id)
+}
+function attachmentName(m) {
+  const extension = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','application/pdf':'pdf',
+    'audio/ogg':'ogg','audio/mpeg':'mp3','video/mp4':'mp4'}[m.mimetype?.split(';')[0]]
+  return m.filename || (extension ? 'attachment.' + extension : m.type)
+}
+function attachmentCard(m) {
+  if (m.restricted) return make('small', 'Open this private attachment in WhatsApp')
+  if (previews.has(m.id)) return previews.get(m.id).node
+  const node = make('div', '')
+  node.className = 'attachment-card'
+  const entry = { node }
+  previews.set(m.id, entry)
+  const title = make('strong', attachmentName(m) +
+    (m.filesize ? ' · ' + Math.ceil(m.filesize / 1024).toLocaleString() + ' KB' : ''))
+  const open = make('button', 'Preview file')
+  node.append(title, open)
+  const preview = async () => {
+    if (open.disabled || previews.get(m.id) !== entry) return
+    entry.observer?.disconnect()
+    open.disabled = true
+    open.textContent = 'Loading…'
+    try {
+      const media = await api('messages/' + enc(m.id) + '/media')
+      if (previews.get(m.id) !== entry) return
+      const raw = atob(media.data)
+      const mime = (media.mimetype || '').split(';')[0].trim().toLowerCase()
+      const image = /^image\/(jpeg|png|webp|gif)$/.test(mime)
+      const pdf = mime === 'application/pdf' && raw.startsWith('%PDF-')
+      const player = /^(audio\/(ogg|mpeg|mp4|wav|webm)|video\/(mp4|webm))$/.test(mime)
+      const blob = new Blob([Uint8Array.from(raw, c => c.charCodeAt(0))],
+        { type: image || pdf || player ? mime : 'application/octet-stream' })
+      entry.url = URL.createObjectURL(blob)
+      const download = make('a', 'Download')
+      download.href = entry.url
+      download.download = media.filename || attachmentName({ ...m, mimetype: mime })
+      const box = $('messageList')
+      const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 50
+      if (image || pdf || player) {
+        const el = make(image ? 'img' : pdf ? 'object' : mime.split('/')[0], '')
+        if (pdf) {
+          el.type = 'application/pdf'
+          el.data = entry.url
+          el.textContent = 'PDF preview unavailable in this browser.'
+        } else {
+          if (image) el.alt = attachmentName(m)
+          else el.controls = true
+          el.src = entry.url
+        }
+        node.insertBefore(el, open)
+      }
+      open.replaceWith(download)
+      if (bottom) box.scrollTop = box.scrollHeight
+    } catch {
+      open.disabled = false
+      open.textContent = 'Preview unavailable · Retry'
+    }
+  }
+  open.onclick = preview
+  if (['image','sticker'].includes(m.type) && m.filesize <= 3 * 1024 * 1024 && window.IntersectionObserver) {
+    entry.observer = new IntersectionObserver(([item]) => {
+      if (item.isIntersecting) preview()
+    }, { root: $('messageList') })
+    entry.observer.observe(node)
+  }
+  return node
+}
 function ticks(n) {
   return n >= 2 ? '✓✓' : n === 1 ? '✓' : n === 0 ? '◷' : ''
 }
@@ -442,9 +520,10 @@ async function loadMessages() {
   const query = value('inChatSearchInput').toLowerCase()
   box.replaceChildren(
     ...messages
-      .filter((m) => m.body.toLowerCase().includes(query))
+      .filter((m) => (m.body + ' ' + (m.filename || '')).toLowerCase().includes(query))
       .map((m) => {
-        const a = make('article', m.body || '[' + m.type + ']')
+        const a = make('article', m.body || (m.hasMedia ? '' : '[' + m.type + ']'))
+        if (m.hasMedia) a.prepend(attachmentCard(m))
         if (m.fromMe) a.className = 'mine'
         if (m.author) a.prepend(make('small', m.author.split('@')[0]))
         const meta = make(
@@ -465,6 +544,7 @@ async function loadMessages() {
         return a
       }),
   )
+  for (const [id, entry] of previews) if (!entry.node.isConnected) discardPreview(id)
   if (bottom) box.scrollTop = box.scrollHeight
   else if (oldHeight < box.scrollHeight && limit > 40)
     box.scrollTop += box.scrollHeight - oldHeight
@@ -496,11 +576,11 @@ function messageActions(m) {
       return api('messages/' + action, { messageId: m.id, [key]: input })
   }
   if (m.fromMe) actions.Edit = () => change('edit', 'text', 'New text')
-  if (m.hasMedia)
+  if (m.hasMedia && !m.restricted)
     actions.Download = async () => {
       const media = await api('messages/' + enc(m.id) + '/media')
       const a = make('a', 'Download')
-      a.download = media.filename || 'attachment'
+      a.download = media.filename || attachmentName(m)
       a.href = 'data:application/octet-stream;base64,' + media.data
       a.click()
     }

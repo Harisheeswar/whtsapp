@@ -130,7 +130,7 @@ async function test() {
       )
       const formPage = await confirmation(await begin({}))
       assert.match(formPage.html, /Connect Claude/)
-      assert.match(formPage.html, /sending texts directly/)
+      assert.match(formPage.html, /sending texts and resending existing WhatsApp attachments directly/)
       const approved = await formPage.submit(password)
       const target = new URL(approved.headers.get('location'))
       assert.equal(target.origin + target.pathname, claude)
@@ -158,7 +158,7 @@ async function test() {
       assert.ok((await tokens.json()).access_token)
     }
     const consent = await confirmation(await authorize())
-    assert.match(consent.html, /sending texts directly/)
+    assert.match(consent.html, /sending texts and resending existing WhatsApp attachments directly/)
     for (const headers of [
       { origin: 'null', cookie: consent.cookie },
       { origin: 'https://other.invalid', cookie: consent.cookie },
@@ -212,7 +212,7 @@ async function test() {
       }),
     )
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 9)
+    assert.equal(tools.length, 10)
     const direct = tools.find(t => t.name === 'send_message')
     assert.equal(direct.annotations.readOnlyHint, false)
     assert.equal(direct.annotations.idempotentHint, false)
@@ -291,6 +291,24 @@ async function test() {
     assert.equal(sends, 2)
     app.assistant.sendMessage = async () => { throw Error('timeout') }
     assert.equal((await call('send_message', payload)).isError, true)
+    const file = { mimetype: 'application/pdf', filename: 'test.pdf', data: 'JVBERi0=' }
+    const args = { sourceChatId: '99999999@c.us', messageId: 'test', chatId, caption: 'invoice' }
+    app.assistant.downloadMedia = async (id, source) => {
+      assert.equal(id, args.messageId)
+      assert.equal(source, args.sourceChatId)
+      return file
+    }
+    let forwarded
+    app.assistant.sendMessage = async data => { forwarded = data; return { id: 'sent-file' } }
+    const attachmentResult = await call('send_attachment', args)
+    assert.equal(JSON.parse(attachmentResult.content[0].text).messageId, 'sent-file')
+    assert.equal(forwarded.media.filename, 'test.pdf')
+    assert.equal(forwarded.chatId, chatId)
+    assert.equal(forwarded.text, 'invoice')
+    forwarded = null
+    app.assistant.downloadMedia = async () => null
+    assert.equal((await call('send_attachment', args)).isError, true)
+    assert.equal(forwarded, null)
     wa.emit('disconnected', 'test')
     assert.equal((await request('/mcp', { headers })).status, 401)
     console.log('MCP OAuth, transport and approval tests passed')

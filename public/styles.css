@@ -444,3 +444,16 @@ h2 {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+.attachment-card {
+  display: grid;
+  gap: 8px;
+  width: min(320px, 52vw);
+  margin: 4px 0 8px;
+  font-size: 13px;
+}
+.attachment-card img, .attachment-card video, .attachment-card audio,
+.attachment-card object { width: 100%; min-width: 0; border-radius: 8px; }
+.attachment-card img, .attachment-card video { height: 220px; object-fit: contain; }
+.attachment-card object { height: min(55vh, 440px); }
+.attachment-card a { color: inherit; text-decoration: underline; }

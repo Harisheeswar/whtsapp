@@ -90,6 +90,10 @@ function serializeMessage(msg, extra = {}) {
     timestamp: Number(msg.timestamp) || Math.floor(Date.now() / 1000),
     ack: typeof msg.ack === 'number' ? msg.ack : (msg.fromMe ? 0 : null),
     hasMedia: Boolean(msg.hasMedia),
+    filename: msg.filename || msg._data?.filename || null,
+    mimetype: msg.mimetype || msg._data?.mimetype || null,
+    filesize: Number(msg.filesize || msg._data?.size || 0),
+    restricted: !!(msg.restricted || msg.isEphemeral || msg.isViewOnce || msg._data?.isViewOnce),
     hasQuotedMsg: Boolean(msg.hasQuotedMsg),
     hasReaction: Boolean(msg.hasReaction),
     isForwarded: Boolean(msg.isForwarded),
@@ -331,8 +335,11 @@ function createAssistant(client, deps = {}) {
     }
   }
 
-  async function downloadMedia(messageId) {
+  async function downloadMedia(messageId, sourceChatId) {
     const msg = await getMessageByIdOrThrow(messageId)
+    const info = serializeMessage(msg)
+    if (info.restricted || (sourceChatId && (!info.hasMedia || info.chatId !== sourceChatId)))
+      throw Error('Attachment unavailable')
     const media = await msg.downloadMedia()
     if (!media) throw Error('Media unavailable')
     return {
