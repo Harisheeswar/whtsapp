@@ -1,0 +1,11 @@
+{
+  "name": "relay-local",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.cjs",
+    "test": "node workflow.test.cjs && node test.cjs"
+  }
+}
