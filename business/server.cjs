@@ -52,7 +52,10 @@ function ticket(name, phone, category, body, owner = '') {
   }
 }
 function create(dir, env = process.env, request = fetch) {
-  const provider = require('./providers.cjs')(env, request)
+  const cloud = env.RELAY_PUBLIC_DEMO === 'yes'
+  const origin = cloud ? new URL(env.RENDER_EXTERNAL_URL).origin : ''
+  if (cloud && !origin.startsWith('https://')) throw Error('HTTPS required')
+  const provider = require('./providers.cjs')(cloud ? {} : env, request)
   const locks = new Set()
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const keyfile = path.join(dir, 'relay.key'),
@@ -86,6 +89,7 @@ function create(dir, env = process.env, request = fetch) {
   const sessions = new Map(),
     attempts = []
   function persist(w, actor, action) {
+    if (cloud) check(Buffer.byteLength(JSON.stringify(w)) < 1000000, 'Demo storage limit reached', 413)
     w.log.unshift({ actor, action, time: Date.now() })
     w.log.length = Math.min(w.log.length, 500)
     const rev = w.rev++
@@ -111,6 +115,8 @@ function create(dir, env = process.env, request = fetch) {
     while (attempts.length && attempts[0] < now - 60000) attempts.shift()
     check(attempts.length < 20, 'Wait a minute before trying again', 429)
     attempts.push(now)
+    if (cloud && a !== 'login')
+      check(db.prepare('SELECT COUNT(*) AS n FROM login').get().n < 300, 'Demo capacity reached', 429)
     const email = str(b.email, 150).toLowerCase()
     check(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), 'Enter an email')
     check(
@@ -207,7 +213,13 @@ function create(dir, env = process.env, request = fetch) {
     }
     const token = random()
     sessions.set(hash(token), { org, email, tab: random(), until: now + 8 * 3600000 })
-    res.setHeader('Set-Cookie', 'relay=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800')
+    res.setHeader(
+      'Set-Cookie',
+      'relay=' +
+        token +
+        '; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800' +
+        (cloud ? '; Secure' : ''),
+    )
     return { ok: true }
   }
   function run(w) {
@@ -236,11 +248,16 @@ function create(dir, env = process.env, request = fetch) {
     }
   }, 30000).unref()
   async function api(a, b, req, res) {
+    if (cloud && ['subscribe', 'plan', 'live', 'sheets', 'reportKey'].includes(a))
+      check(false, 'Disabled in demo', 403)
     if (['login', 'demo', 'join', 'register'].includes(a)) return auth(a, b, res)
     const sid = hash(req.headers.cookie?.match(/(?:^|; *)relay=([a-f0-9]+)/)?.[1] || '')
     if (a === 'logout') {
       sessions.delete(sid)
-      res.setHeader('Set-Cookie', 'relay=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict')
+      res.setHeader(
+        'Set-Cookie',
+        'relay=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict' + (cloud ? '; Secure' : ''),
+      )
       return {}
     }
     const session = sessions.get(sid)
@@ -266,7 +283,7 @@ function create(dir, env = process.env, request = fetch) {
         providers: provider.status(id),
         log: manager ? log : [],
         me: members.find((u) => u.email === email),
-        ai: !!process.env.RELAY_MODEL,
+        ai: !cloud && !!env.RELAY_MODEL,
       }
     }
     check(b.tab === session.tab, 'Account changed. Refresh first.', 403)
@@ -456,7 +473,7 @@ function create(dir, env = process.env, request = fetch) {
         const last = t.messages.filter((m) => m.side === 'in').at(-1).body
         const task = choose(b.task, ['Summary', 'Reply'])
         const language = choose(b.language || 'English', ['English', 'Tamil', 'Tanglish'])
-        if (!process.env.RELAY_MODEL && language !== 'English') {
+        if ((!env.RELAY_MODEL || cloud) && language !== 'English') {
           if (task === 'Summary')
             return { text: (language === 'Tamil' ? 'சமீபத்திய செய்தி' : 'Latest message') + ' · ' + last }
           return {
@@ -470,7 +487,7 @@ function create(dir, env = process.env, request = fetch) {
                   ', unga message-ku nandri. Details check pannitu update panren.',
           }
         }
-        if (!process.env.RELAY_MODEL)
+        if (!env.RELAY_MODEL || cloud)
           return {
             text:
               task === 'Summary'
@@ -537,9 +554,11 @@ function create(dir, env = process.env, request = fetch) {
     )
     res.setHeader('X-Content-Type-Options', 'nosniff')
     try {
-      const host = '127.0.0.1:' + server.address().port
+      if (req.method === 'GET' && req.url === '/healthz')
+        return send(200, { ok: true, mode: cloud ? 'demo' : 'local' })
+      const host = cloud ? new URL(origin).host : '127.0.0.1:' + server.address().port
       check(req.headers.host === host, 'Local access only', 403)
-      const url = new URL(req.url, 'http://' + host)
+      const url = new URL(req.url, origin || 'http://' + host)
       const hook = /^\/hooks\/(meta|razorpay|shopify)$/.exec(url.pathname)?.[1]
       if (hook && provider.org) {
         if (req.method === 'GET' && hook === 'meta') {
@@ -586,7 +605,7 @@ function create(dir, env = process.env, request = fetch) {
       check(
         req.method === 'POST' &&
           req.url.startsWith('/api/') &&
-          req.headers.origin === 'http://' + host &&
+          req.headers.origin === (origin || 'http://' + host) &&
           req.headers['content-type'] === 'application/json',
         'Request rejected',
         403,
@@ -613,10 +632,15 @@ module.exports = create
 module.exports.ticket = ticket
 if (require.main === module) {
   const server = create(process.env.RELAY_DIR || path.join(require('node:os').homedir(), '.relay-pilot'))
-  server.listen(4180, '127.0.0.1', () => {
-    const url = 'http://127.0.0.1:4180'
-    console.log('Relay local pilot • ' + url)
-    if (process.platform === 'win32' && process.argv.includes('--open'))
-      require('node:child_process').spawn('cmd', ['/c', 'start', '', url])
-  })
+  if (process.env.RELAY_PUBLIC_DEMO === 'yes') {
+    server.listen(Number(process.env.PORT || 10000), '0.0.0.0', () =>
+      console.log('Relay demo listening'),
+    )
+  } else
+    server.listen(4180, '127.0.0.1', () => {
+      const url = 'http://127.0.0.1:4180'
+      console.log('Relay local pilot • ' + url)
+      if (process.platform === 'win32' && process.argv.includes('--open'))
+        require('node:child_process').spawn('cmd', ['/c', 'start', '', url])
+    })
 }

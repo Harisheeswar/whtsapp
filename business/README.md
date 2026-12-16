@@ -46,3 +46,7 @@ This single-process pilot binds only to 127.0.0.1. Company records use AES-256-G
 Run `npm test` from business for simulated workflows, HTTP access, tenant isolation, OTP, encrypted restart, rendering logic and mocked providers. For the browser test install the repository root's Puppeteer dependencies, set CHROME_PATH to a local Chrome executable if needed and run `node browser.test.cjs` in business.
 
 Before commercial use, independently verify browser behavior, actual provider accounts, Meta app review and onboarding, message templates, consent and retention, recovery, rate limits, access policies, billing enforcement and backups. This version has no public hosting, self-service platform onboarding, real scheduled sends, automatic payment collection, historical WhatsApp import, media sync, multi-instance coordination or production security audit. Never assume a failed provider response means a message was not delivered.
+
+## Render demo
+
+Deploy the business folder only on Node 24. Set RELAY_PUBLIC_DEMO=yes. Render supplies PORT and RENDER_EXTERNAL_URL. Run node server.cjs and use /healthz for readiness. The public demo disables provider connections, billing, reporting keys and real sends. Only use fictional information. The filesystem is temporary and accounts may disappear on restart. Test with node hosted.test.cjs.

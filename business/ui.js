@@ -7,6 +7,7 @@ const h = (x) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   )
+const hosted = typeof location !== 'undefined' && location.protocol === 'https:'
 const brand = '<div class="brand"><span class="mark">↗</span>Relay</div>'
 const categories = ['Delivery', 'Payment', 'Return', 'Sales', 'General']
 const statuses = ['Open', 'Waiting', 'Resolved']
@@ -112,13 +113,14 @@ function login(action) {
     login: 'Sign in',
   }
   app.innerHTML = `<div class="welcome"><div class="hero">${brand}<h1>Every order.<br>Every follow-up.<br><em>One inbox.</em></h1>
- <p>Assign customer questions, track returns and see which payments need a follow-up.</p><small>LOCAL PILOT &nbsp; / &nbsp; Simulated messaging · No charges</small></div>
- <div class="signin"><div><h1>${names[action]}</h1><p class="muted">${action === 'demo' ? 'Create a local account with five fictional conversations.' : 'Use test information only.'}</p></div>
+ <p>Assign customer questions, track returns and see which payments need a follow-up.</p><small>${hosted ? 'ONLINE DEMO' : 'LOCAL PILOT'} &nbsp; / &nbsp; Simulated messaging · No charges</small></div>
+ <div class="signin"><div><h1>${names[action]}</h1><p class="muted">${action === 'demo' ? 'Create a test account with five fictional conversations.' : 'Use test information only.'}</p></div>
+ ${hosted ? '<p class="muted">Use fictional details and a unique test password. All accounts and data can disappear when this demo restarts.</p>' : ''}
  <form data-action="${action}">
  ${['register', 'demo'].includes(action) ? field('Company', 'company', action === 'demo' ? 'Riverstone Supply' : '', 'text', 'required') : ''}
  ${action === 'join' ? field('Invitation code', 'invite', '', 'text', 'required') : ''}
- ${action !== 'login' ? field('Your name', 'name', action === 'demo' ? 'Harish' : '', 'text', 'required') : ''}
- ${field('Email', 'email', action === 'demo' ? 'owner@example.test' : '', 'email', 'required')}
+ ${action !== 'login' ? field('Your name', 'name', action === 'demo' ? 'Demo owner' : '', 'text', 'required') : ''}
+ ${field('Email', 'email', action === 'demo' ? (hosted ? 'tester-' + crypto.randomUUID().slice(0, 8) + '@example.test' : 'owner@example.test') : '', 'email', 'required')}
  ${field('Password · 12 characters minimum', 'password', '', 'password', 'required minlength="12" maxlength="128"')}
  ${action === 'login' ? field('Authenticator or recovery code (if enabled)', 'otp') : ''}
  ${submit(action === 'demo' ? 'Open sample workspace' : names[action])}</form>
@@ -381,7 +383,7 @@ function settings() {
             '</form>'
         : btn('Set up authenticator', 'otpStart'),
     ) +
-    (owner()
+    (owner() && !hosted
       ? card(
           'Read-only reporting',
           '<p>Share aggregate totals with a local desktop assistant. Creating a key replaces the previous one.</p>' +
@@ -399,42 +401,47 @@ function settings() {
             '</form>'
         : 'Ask a manager to update the reference.',
     ) +
-    card(
-      'Integrations',
-      table(
-        ['Provider', 'Status'],
-        [
-          ['WhatsApp inbound', flag('inbound')],
-          ['WhatsApp replies', flag('send')],
-          ['Shopify orders', flag('shopify')],
-          ['Google Sheets', flag('sheets')],
-          ['Razorpay test', flag('billing')],
-        ],
-      ) +
-        (owner() && p.sheets ? btn('Append report to Sheets', 'sheets') : '') +
-        '<p class="muted">Configure providers privately on the server. See README.md.</p>',
-    ) +
-    card(
-      'Plan simulator',
-      '<p>Current demo plan · ' +
-        h(w.plan) +
-        '. No charges.</p>' +
-        (owner()
-          ? '<form data-action="plan">' +
-            select('Plan', 'plan', ['Starter', 'Professional', 'Business'], w.plan) +
-            submit('Save demo plan') +
-            '</form>'
-          : '') +
-        (w.subscription
-          ? '<p>Razorpay test · ' +
-            h(w.subscription.status) +
-            '</p><a target="_blank" rel="noreferrer" href="' +
-            h(w.subscription.url) +
-            '">Test checkout</a>'
-          : owner() && p.billing
-            ? btn('Create test subscription', 'subscribe')
-            : ''),
-    ) +
+    (hosted
+      ? card(
+          'Online demo',
+          'Only sample messaging is available. Temporary storage resets on service replacement.',
+        )
+      : card(
+          'Integrations',
+          table(
+            ['Provider', 'Status'],
+            [
+              ['WhatsApp inbound', flag('inbound')],
+              ['WhatsApp replies', flag('send')],
+              ['Shopify orders', flag('shopify')],
+              ['Google Sheets', flag('sheets')],
+              ['Razorpay test', flag('billing')],
+            ],
+          ) +
+            (owner() && p.sheets ? btn('Append report to Sheets', 'sheets') : '') +
+            '<p class="muted">Configure providers privately on the server. See README.md.</p>',
+        ) +
+        card(
+          'Plan simulator',
+          '<p>Current demo plan · ' +
+            h(w.plan) +
+            '. No charges.</p>' +
+            (owner()
+              ? '<form data-action="plan">' +
+                select('Plan', 'plan', ['Starter', 'Professional', 'Business'], w.plan) +
+                submit('Save demo plan') +
+                '</form>'
+              : '') +
+            (w.subscription
+              ? '<p>Razorpay test · ' +
+                h(w.subscription.status) +
+                '</p><a target="_blank" rel="noreferrer" href="' +
+                h(w.subscription.url) +
+                '">Test checkout</a>'
+              : owner() && p.billing
+                ? btn('Create test subscription', 'subscribe')
+                : ''),
+        )) +
     '</div>'
   )
 }
@@ -458,7 +465,7 @@ function render() {
    )
    .join('')}</nav>
  <footer><div>${h(w.me.name)}<br><small>${h(w.me.role)}</small></div>${btn('Sign out', 'logout')}</footer></aside>
- <main><div class="between"><small>${h(w.company)} / ${page}</small>${tag(w.providers.send ? 'Cloud API enabled · Owner only' : 'Local pilot · Simulated sends', 'warn')}</div>
+ <main><div class="between"><small>${h(w.company)} / ${page}</small>${tag(w.providers.send ? 'Cloud API enabled · Owner only' : hosted ? 'Temporary demo · Simulated sends' : 'Local pilot · Simulated sends', 'warn')}</div>
  <header><h1>${page === 'Overview' ? 'Good day, ' + h(w.me.name.split(' ')[0]) : page}</h1><div class="row">${btn('Refresh', 'refresh') + btn('+ New ticket', 'new', '', 'primary')}</div></header>${body}</main></div>`
   const thread = $('.thread')
   if (thread) thread.scrollTop = thread.scrollHeight
