@@ -13,6 +13,7 @@ const categories = ['Delivery', 'Payment', 'Return', 'Sales', 'General']
 const statuses = ['Open', 'Waiting', 'Resolved']
 const pages = {
   Overview: 'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
+  WhatsApp: 'M4 17a9 9 0 1 1 3 3l-5 2zM8 7c0 5 4 9 9 9l1-2-3-2-1 1c-2-1-3-2-3-3l1-1-2-3z',
   Inbox: 'M3 5h18v14H3zM3 12h5l2 3h4l2-3h5',
   Customers:
     'M16 20v-2a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M17 4q6 3 0 6M18 14q4 1 3 6',
@@ -96,6 +97,7 @@ async function api(action, body = {}) {
   return data
 }
 function clearSession() {
+  resetHistory(true)
   w = null
   page = 'Overview'
   query = active = day = ''
@@ -137,7 +139,7 @@ function table(head, rows) {
 const card = (name, body) => `<div class="card"><h2>${h(name)}</h2>${body}</div>`
 const link = (t) => btn(t.name, 'ticket', t.id, 'link')
 function entry(t) {
-  return `<button class="entry ${t.id === active && page === 'Inbox' ? 'selected' : ''}" data-do="ticket" data-value="${t.id}">
+  return `<button class="entry ${t.id === active && ['Inbox', 'WhatsApp'].includes(page) ? 'selected' : ''}" data-do="ticket" data-value="${t.id}">
  <div class="between"><b>${h(t.name)}</b>${tag(t.status, due(t) ? 'red' : t.status === 'Waiting' ? 'warn' : '')}</div>
  <p>${h(t.messages.at(-1).body)}</p><small>${h(t.category)} · ${h(person(t.owner))} ${t.due ? ' · ' + h(t.due) : ''}</small></button>`
 }
@@ -445,9 +447,197 @@ function settings() {
     '</div>'
   )
 }
+// Exports are read only in this tab. Never put them in CRM state, telemetry or API calls.
+function parseExport(raw, order = 'DMY') {
+  const rows = []
+  for (const original of raw.split(/\r\n?|\n/)) {
+    const line = original
+      .replace(/[\u200e\u200f\ufeff\u202a-\u202e]/g, '')
+      .replace(/[\u202f\u00a0]/g, ' ')
+    const m = line.match(
+      /^\[?(\d{1,4})[\/.-](\d{1,2})[\/.-](\d{1,4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([ap]\.?\s*m\.?)?(?:\]\s*|\s+[-–]\s+)(.*)$/i,
+    )
+    if (m) {
+      const [, a, b, c, hr, min, sec, period, tail] = m
+      let [y, month, d] = a.length === 4 ? [+a, +b, +c] : order === 'MDY' ? [+c, +a, +b] : [+c, +b, +a]
+      if (y < 100) y += 2000
+      if (month > 12 && d <= 12 && a.length !== 4) [month, d] = [d, month]
+      const date = new Date(Date.UTC(y, month - 1, d))
+      if (
+        date.getUTCFullYear() === y &&
+        date.getUTCMonth() === month - 1 &&
+        date.getUTCDate() === d &&
+        +min < 60 &&
+        Number(sec || 0) < 60 &&
+        (period ? +hr >= 1 && +hr <= 12 : +hr < 24)
+      ) {
+        const split = tail.indexOf(': ')
+        rows.push({
+          date: date.toISOString().slice(0, 10),
+          clock: hr + ':' + min + (sec ? ':' + sec : '') + (period ? ' ' + period : ''),
+          sender: split > 0 ? tail.slice(0, split) : 'System',
+          body: split > 0 ? tail.slice(split + 2) : tail,
+        })
+        continue
+      }
+    }
+    if (!rows.length) rows.push({ date: '', clock: '', sender: 'Unparsed', body: original })
+    else rows.at(-1).body += '\n' + original
+  }
+  return rows
+}
+const historyView = {
+  files: [],
+  index: 0,
+  mode: 'inbox',
+  search: '',
+  sender: '',
+  from: '',
+  to: '',
+  offset: 0,
+  starred: false,
+  order: 'DMY',
+}
+function resetHistory(clear = false) {
+  Object.assign(historyView, { search: '', sender: '', from: '', to: '', offset: 0, starred: false })
+  if (clear) Object.assign(historyView, { files: [], index: 0, mode: 'inbox' })
+}
+function archiveMatches() {
+  const state = historyView,
+    file = state.files[state.index]
+  if (!file) return []
+  const query = state.search.toLowerCase(),
+    sender = state.sender.toLowerCase()
+  return file.rows.filter(
+    (m) =>
+      (!state.starred || file.stars.has(m)) &&
+      (!state.from || m.date >= state.from) &&
+      (!state.to || (m.date && m.date <= state.to)) &&
+      m.sender.toLowerCase().includes(sender) &&
+      (!query || (m.sender + ' ' + m.body).toLowerCase().includes(query)),
+  )
+}
+function archivePanel() {
+  const v = historyView,
+    file = v.files[v.index]
+  const load = card(
+    'Open WhatsApp history',
+    `<p>In WhatsApp on your phone, export each chat without media. Extract ZIP files first. Select one or more .txt files here.</p>
+ <div class="pair">${select(
+   'Date order in the file',
+   'waOrder',
+   [
+     ['DMY', 'Day / month / year'],
+     ['MDY', 'Month / day / year'],
+   ],
+   v.order,
+ )}
+ <label>Chat exports<input type="file" multiple accept=".txt,text/plain" name="waFiles"></label></div>
+ <small>Read-only · 25 MiB per file, 50 MiB total. Files stay in this browser tab until refresh or sign-out. Only use chats you have permission to open. Missing messages and media cannot be recovered here.</small>`,
+  )
+  if (!file) return load
+  const matches = archiveMatches()
+  const size = 60,
+    last = Math.max(0, Math.floor((matches.length - 1) / size) * size)
+  v.offset = Math.min(v.offset, last)
+  const pageRows = matches.slice(v.offset, v.offset + size)
+  const files = v.files
+    .map(
+      (x, i) =>
+        `<button class="entry ${i === v.index ? 'selected' : ''}" data-do="waFile" data-value="${i}"><b>${h(x.name)}</b><small>${x.count.toLocaleString()} dated entries · ${h(x.first)} – ${h(x.last)}</small></button>`,
+    )
+    .join('')
+  const nav = `<div class="row">${btn('Oldest', 'waPage', 0) + btn('Previous', 'waPage', Math.max(0, v.offset - size)) + btn('Next', 'waPage', Math.min(last, v.offset + size)) + btn('Latest', 'waPage', last)}</div>`
+  return `<div class="stack">${load}<div class="inbox"><div class="card"><h2>Opened files · ${v.files.length}</h2><div class="queue">${files}</div>${btn('Clear files', 'waClear', '', 'danger')}</div>
+ <div class="card stack"><div class="between"><h2>${h(file.name)}</h2>${btn('Save original .txt', 'waSave')}</div>
+ <small>${file.first ? file.first + ' through ' + file.last + ' · ' + file.order + ' · Dates as exported' : 'Dates not recognized. Try a different date order and reopen the file. Raw text follows.'}</small>
+ <div class="pair">${field('Search messages', 'waSearch', v.search, 'search') + field('Sender', 'waSender', v.sender, 'search') + field('From', 'waFrom', v.from, 'date') + field('Through', 'waTo', v.to, 'date')}</div>
+ <div class="row">${btn(v.starred ? 'Show all' : 'Starred only', 'waStars') + btn('Reset filters', 'waReset')}</div>
+ <p>${matches.length ? v.offset + 1 + '–' + (v.offset + pageRows.length) + ' of ' : ''}${matches.length.toLocaleString()} matching entries</p>${nav}
+ <div class="thread archive">${pageRows.map((m, i) => `<div class="bubble"><div class="between"><b>${h(m.sender)}</b>${btn(file.stars.has(m) ? '★ Unstar' : '☆ Star', 'waStar', i, 'link')}</div><small>${h(m.date)} ${h(m.clock)}</small><div>${h(m.body)}</div></div>`).join('') || empty}</div></div></div></div>`
+}
+function whatsapp() {
+  const archived = historyView.mode === 'archive'
+  return `<div class="stack"><div class="card between"><div><h2>WhatsApp</h2><p>${w.providers.inbound ? 'Business API configured' : 'API not connected · Practice with simulated chats or open an exported chat.'}</p></div>
+ <div class="row">${btn('Chats', 'waMode', 'inbox', archived ? '' : 'primary') + btn('Older chats', 'waMode', 'archive', archived ? 'primary' : '') + btn('API setup', 'waSetup')}</div></div>
+ ${archived ? archivePanel() : inbox()}</div>`
+}
+async function readExports(input) {
+  const v = historyView,
+    files = Array.from(input.files),
+    session = w?.tab,
+    collection = v.files
+  let total = collection.reduce((n, f) => n + f.file.size, 0)
+  for (const f of files) {
+    if (!/\.txt$/i.test(f.name) || f.size > 25 * 1024 * 1024 || total + f.size > 50 * 1024 * 1024) {
+      toast('Choose .txt files within the size limits.')
+      continue
+    }
+    const order = v.order,
+      raw = await f.text()
+    if (w?.tab !== session || collection !== v.files) return
+    const rows = parseExport(raw, order)
+    let first = '',
+      last = '',
+      count = 0
+    for (const m of rows)
+      if (m.date) {
+        count++
+        if (!first || m.date < first) first = m.date
+        if (m.date > last) last = m.date
+      }
+    v.files.push({ file: f, order, name: f.name, rows, first, last, count, stars: new Set() })
+    total += f.size
+    v.index = v.files.length - 1
+  }
+  resetHistory()
+  render()
+}
+function archiveAction(a, value) {
+  const v = historyView,
+    file = v.files[v.index]
+  if (a === 'waSetup')
+    return popup(
+      'WhatsApp Business API',
+      '<p>Live WhatsApp is disabled in this demo. You can test the inbox and browse exported chats without an API.</p><p>Later, connect an official business number and verified webhook on a separate production service. Do not paste access tokens here. A future connection cannot guarantee previous history.</p>',
+    )
+  if (a === 'waMode') v.mode = value
+  if (a === 'waFile') {
+    v.index = Number(value)
+    resetHistory()
+  }
+  if (a === 'waClear') {
+    resetHistory(true)
+    v.mode = 'archive'
+  }
+  if (a === 'waPage') v.offset = Number(value)
+  if (a === 'waReset') resetHistory()
+  if (a === 'waStars') {
+    v.starred = !v.starred
+    v.offset = 0
+  }
+  if (a === 'waStar') {
+    const m = archiveMatches()[v.offset + Number(value)]
+    if (file.stars.has(m)) file.stars.delete(m)
+    else file.stars.add(m)
+  }
+  if (a === 'waSave') {
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(file.file)
+    link.download = file.name
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 2000)
+    return
+  }
+  const top = $('.archive')?.scrollTop
+  render()
+  if (a === 'waStar' && $('.archive')) $('.archive').scrollTop = top
+}
+
 function render() {
   const body = {
     Overview: overview,
+    WhatsApp: whatsapp,
     Inbox: inbox,
     Orders: orders,
     Customers: customers,
@@ -468,7 +658,7 @@ function render() {
  <main><div class="between"><small>${h(w.company)} / ${page}</small>${tag(w.providers.send ? 'Cloud API enabled · Owner only' : hosted ? 'Temporary demo · Simulated sends' : 'Local pilot · Simulated sends', 'warn')}</div>
  <header><h1>${page === 'Overview' ? 'Good day, ' + h(w.me.name.split(' ')[0]) : page}</h1><div class="row">${btn('Refresh', 'refresh') + btn('+ New ticket', 'new', '', 'primary')}</div></header>${body}</main></div>`
   const thread = $('.thread')
-  if (thread) thread.scrollTop = thread.scrollHeight
+  if (thread && !thread.classList.contains('archive')) thread.scrollTop = thread.scrollHeight
 }
 function csv() {
   const rows = [
@@ -513,7 +703,9 @@ function csv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 async function reload() {
-  w = await api('state')
+  const next = await api('state')
+  if (w && w.tab !== next.tab) clearSession()
+  w = next
   render()
 }
 async function save(action, data) {
@@ -522,7 +714,8 @@ async function save(action, data) {
   modal.close()
   w = await api('state')
   if (action === 'create') {
-    page = 'Inbox'
+    if (page !== 'WhatsApp') page = 'Inbox'
+    historyView.mode = 'inbox'
     query = day = ''
     filter = 'All'
     active = w.tickets[0].id
@@ -581,6 +774,17 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('input', (e) => {
   if (e.target.name === 'body' && e.target.form?.dataset.action === 'compose')
     drafts.set(active, e.target.value)
+  if (['waSender', 'waSearch'].includes(e.target.name)) {
+    const target = e.target
+    historyView[target.name === 'waSender' ? 'sender' : 'search'] = target.value
+    historyView.offset = 0
+    const pos = target.selectionStart
+    render()
+    const next = $('[name=' + target.name + ']')
+    next.focus()
+    next.setSelectionRange(pos, pos)
+    return
+  }
   if (e.target.name === 'query') {
     query = e.target.value
     const pos = e.target.selectionStart
@@ -592,6 +796,17 @@ document.addEventListener('input', (e) => {
 })
 document.addEventListener('change', (e) => {
   const { name, value } = e.target
+  if (name === 'waFiles') return work(() => readExports(e.target))
+  if (name === 'waOrder') {
+    historyView.order = value
+    return
+  }
+  if (name === 'waFrom' || name === 'waTo') {
+    historyView[name === 'waFrom' ? 'from' : 'to'] = value
+    historyView.offset = 0
+    render()
+    return
+  }
   if (name === 'day' || name === 'filter') {
     if (name === 'day') day = value
     else filter = value
@@ -629,6 +844,7 @@ document.addEventListener('click', (e) => {
           '</form>',
       )
     }
+    if (a.startsWith('wa')) return archiveAction(a, v)
     if (a === 'nav') {
       page = v
       query = day = ''
@@ -636,11 +852,11 @@ document.addEventListener('click', (e) => {
       return render()
     }
     if (a === 'ticket' || a === 'remind') {
-      if (page !== 'Inbox') {
+      if (!['Inbox', 'WhatsApp'].includes(page)) {
         query = day = ''
         filter = 'All'
       }
-      page = 'Inbox'
+      if (page !== 'WhatsApp') page = 'Inbox'
       active = v
       if (a === 'remind') {
         const t = current()

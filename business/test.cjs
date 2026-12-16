@@ -59,6 +59,36 @@ async function ui(state) {
     assert.ok(app.innerHTML.includes('<main>'), page)
     assert.ok(!app.innerHTML.includes('<script>'), page)
   }
+  assert.ok(app.innerHTML.includes('data-value="WhatsApp"'))
+  ctx.fetch = () => {
+    throw Error('Archive must never make a network request')
+  }
+  vm.runInContext("page='WhatsApp';historyView.mode='archive';render()", ctx)
+  const raw = [
+    '01/07/26, 09:01 - Team: <script>sample</script>',
+    'second line',
+    '[02/07/2026, 10:01:22 AM] Member: receipt',
+    ...Array.from({ length: 6000 }, (_, i) => '01/12/26, 10:01 - Team: Item ' + i),
+  ].join('\n')
+  await ctx.readExports({ files: [{ name: 'test.txt', size: raw.length, text: async () => raw }] })
+  assert.equal(ctx.archiveMatches().length, 6002)
+  assert.equal(ctx.archiveMatches()[0].date, '2026-07-01')
+  assert.ok(app.innerHTML.includes('&lt;script&gt;sample'))
+  assert.ok(app.innerHTML.includes('second line'))
+  assert.equal(ctx.parseExport('[7/1/26, 9:12:43 PM] A: hi', 'MDY')[0].date, '2026-07-01')
+  ctx.archiveAction('waPage', '6000')
+  assert.ok(app.innerHTML.includes('Item 5999'))
+  vm.runInContext(
+    "historyView.from='2026-07-02';historyView.to='2026-07-02';historyView.sender='Member';historyView.search='receipt';historyView.offset=0",
+    ctx,
+  )
+  assert.equal(ctx.archiveMatches().length, 1)
+  ctx.archiveAction('waStar', '0')
+  ctx.archiveAction('waReset', '')
+  ctx.archiveAction('waStars', '')
+  assert.equal(ctx.archiveMatches().length, 1)
+  ctx.archiveAction('waClear', '')
+  assert.equal(ctx.archiveMatches().length, 0)
 }
 async function test() {
   await start()

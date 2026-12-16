@@ -50,3 +50,7 @@ Before commercial use, independently verify browser behavior, actual provider ac
 ## Render demo
 
 Deploy the business folder only on Node 24. Set RELAY_PUBLIC_DEMO=yes. Render supplies PORT and RENDER_EXTERNAL_URL. Run node server.cjs and use /healthz for readiness. The public demo disables provider connections, billing, reporting keys and real sends. Only use fictional information. The filesystem is temporary and accounts may disappear on restart. Test with node hosted.test.cjs.
+
+### WhatsApp menu
+
+Choose WhatsApp → Chats for the simulated CRM inbox. WhatsApp → Older chats opens one or more authorized text exports on your device without posting them to the server. Extract ZIPs first. Pick the date order before opening the text. Search by date range, sender or words, star entries and page through matches. Counts include dated system notices. Multi-line entries are supported and unrecognized lines are retained. Use Save original .txt to preserve the exact input. Keep the original files. Clearing history, signing out or reloading removes the in-tab view and stars. The viewer does not reconstruct omitted media, sync a phone or import old chats into the company database.

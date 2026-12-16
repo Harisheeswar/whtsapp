@@ -480,3 +480,22 @@ dialog::backdrop {
     padding-top: 14px;
   }
 }
+nav button[data-value='WhatsApp'] svg {
+  color: #92eaba;
+}
+.archive {
+  max-height: 62vh;
+  margin: 0;
+}
+.archive .bubble {
+  width: 100%;
+  max-width: 100%;
+  padding: 14px 16px;
+}
+.archive .bubble b {
+  color: var(--teal);
+}
+.archive .bubble small {
+  display: block;
+  margin-bottom: 6px;
+}
