@@ -423,7 +423,7 @@ function createAppServer(options = {}) {
 
     res.setHeader(
       'Content-Security-Policy',
-      `default-src 'self'; frame-ancestors ${frameAncestors}; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self' http: https:`
+      `default-src 'self'; frame-ancestors ${frameAncestors}; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; object-src blob:; connect-src 'self' http: https:`
     )
 
     const origin = req.headers.origin

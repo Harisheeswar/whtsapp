@@ -13,6 +13,7 @@ async function test() {
     sent = 0
   const api = {
     ...b,
+    downloadMediaMessage: async () => [Buffer.from("%PDF-test")],
     default: (opts) => {
       assert.equal(opts.syncFullHistory, true)
       assert.equal(opts.shouldSyncHistoryMessage({ syncType: b.proto.HistorySync.HistorySyncType.FULL }), true)
@@ -97,6 +98,15 @@ async function test() {
     assert.equal((await a.getChats({ filter: 'active' })).length, 1)
     assert.equal((await a.getMessages(chatId, 1, 1))[0].body, 'Hello')
     assert.equal((await a.searchMessages('Hello', chatId)).length, 1)
+    const doc = { fileName: 'example.pdf', mimetype: 'application/pdf', fileLength: 9 }
+    const put = (id, payload) => client.remember({key:{id,remoteJid:jid},messageTimestamp:50,message:{documentMessage:payload}})
+    put('pdf',doc)
+    const info = (await a.getMessages(chatId)).find(m => m.filename === 'example.pdf')
+    assert.equal(info.filesize, 9)
+    assert.equal((await a.downloadMedia(info.id, chatId)).filename, 'example.pdf')
+    await assert.rejects(a.downloadMedia(info.id, '12345@g.us'))
+    put('private',{...doc,viewOnce:true})
+    await assert.rejects(a.downloadMedia(chatId+'_private',chatId))
     const lid = '123456789012345@lid'
     const byId = async id => (await a.getChats()).find(c => c.id === id)
     sock.ev.emit('messaging-history.set', {
