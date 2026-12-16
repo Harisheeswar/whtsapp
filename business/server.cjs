@@ -189,6 +189,24 @@ function create(dir, env = process.env, request = fetch) {
               priority: 'High',
               due: new Date(now - 86400000).toISOString().slice(0, 10),
             })
+            Object.assign(w.tickets[0], { channel: 'WhatsApp' })
+            Object.assign(w.tickets[1], {
+              channel: 'Gmail',
+              address: 'billing@mira.example',
+              subject: 'Invoice request SO-1459',
+            })
+            Object.assign(w.tickets[2], {
+              channel: 'Shopify',
+              stage: 'Delivered',
+              tracking: 'DEMO-1271',
+              returnState: 'Requested',
+            })
+            Object.assign(w.tickets[3], {
+              channel: 'Instagram',
+              address: '@anbu.example',
+              kind: 'Direct message',
+            })
+            Object.assign(w.tickets[4], { channel: 'WhatsApp' })
             w.tickets[1].status = 'Waiting'
             w.tickets[4].status = 'Resolved'
           }
@@ -405,6 +423,32 @@ function create(dir, env = process.env, request = fetch) {
       w.plan = choose(b.plan, ['Starter', 'Professional', 'Business'])
     } else if (a === 'create') {
       const item = ticket(str(b.name, 90), str(b.phone, 24, 0), choose(b.category, categories), body())
+      item.channel = choose(b.channel || 'Manual', [
+        'Manual',
+        'WhatsApp',
+        'Instagram',
+        'Gmail',
+        'Shopify',
+      ])
+      if (item.channel === 'Instagram') {
+        item.address = str(b.address, 80)
+        item.kind = choose(b.kind, ['Direct message', 'Comment', 'Story reply'])
+      }
+      if (item.channel === 'Gmail') {
+        item.address = str(b.address, 150)
+        check(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(item.address), 'Enter a test email address')
+        item.subject = str(b.subject, 180)
+      }
+      if (item.channel === 'Shopify') {
+        item.order = str(b.order, 80)
+        check(
+          !w.tickets.some((x) => (x.shopId || x.channel === 'Shopify') && x.order === item.order),
+          'Order already exists',
+          409,
+        )
+        item.amount = Number(b.amount || 0)
+        check(Number.isFinite(item.amount) && item.amount >= 0 && item.amount <= 1e9)
+      }
       route(item, body())
       w.tickets.unshift(item)
     } else if (a === 'template' || a === 'rule' || a === 'remove') {
@@ -427,7 +471,29 @@ function create(dir, env = process.env, request = fetch) {
       j.state = 'Cancelled'
     } else {
       check(t, 'Ticket not found', 404)
-      if (a === 'edit') {
+      if (a === 'flag') {
+        const key = choose(b.key, ['starred', 'archived', 'unread'])
+        t[key] = !t[key]
+      } else if (a === 'edit') {
+        if (t.shopId || t.channel === 'Shopify') {
+          const order = str(b.order, 80)
+          check(
+            !w.tickets.some(
+              (x) => x !== t && (x.shopId || x.channel === 'Shopify') && x.order === order,
+            ),
+            'Order already exists',
+            409,
+          )
+          t.tracking = str(b.tracking || '', 100, 0)
+          t.returnState = choose(b.returnState || 'None', [
+            'None',
+            'Requested',
+            'Approved',
+            'Received',
+            'Refunded',
+            'Declined',
+          ])
+        }
         if (t.line && !owner)
           check(t.consent === b.consent, 'Only owners can change Cloud API consent', 403)
         const amount = Number(b.amount)
@@ -449,6 +515,8 @@ function create(dir, env = process.env, request = fetch) {
       } else if (a === 'in') {
         check(!t.line, 'Live conversations only accept signed incoming messages')
         event(t, 'in', body())
+        t.unread = true
+        t.archived = false
         t.status = 'Open'
         route(t, body())
       } else if (a === 'out' || a === 'schedule') {

@@ -60,6 +60,16 @@ async function ui(state) {
     assert.ok(!app.innerHTML.includes('<script>'), page)
   }
   assert.ok(app.innerHTML.includes('data-value="WhatsApp"'))
+  for (const name of ['Gmail', 'Instagram', 'Shopify', 'WhatsApp']) {
+    vm.runInContext('page=' + JSON.stringify(name) + '; render()', ctx)
+    assert.match(app.innerHTML, new RegExp('data-value="' + name + '"'))
+    const items = ctx.filtered()
+    assert.equal(
+      items.length,
+      state.tickets.filter((t) => (t.line ? 'WhatsApp' : t.shopId ? 'Shopify' : t.channel) === name)
+        .length,
+    )
+  }
   ctx.fetch = () => {
     throw Error('Archive must never make a network request')
   }

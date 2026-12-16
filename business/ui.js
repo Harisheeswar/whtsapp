@@ -14,6 +14,9 @@ const statuses = ['Open', 'Waiting', 'Resolved']
 const pages = {
   Overview: 'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
   WhatsApp: 'M4 17a9 9 0 1 1 3 3l-5 2zM8 7c0 5 4 9 9 9l1-2-3-2-1 1c-2-1-3-2-3-3l1-1-2-3z',
+  Instagram: 'M8 3h8q5 0 5 5v8q0 5-5 5H8q-5 0-5-5V8q0-5 5-5M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 7h1',
+  Gmail: 'M3 5h18v14H3zM3 6l9 7 9-7',
+  Shopify: 'M5 8h14l2 13H3zM8 10V7a4 4 0 0 1 8 0v3',
   Inbox: 'M3 5h18v14H3zM3 12h5l2 3h4l2-3h5',
   Customers:
     'M16 20v-2a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M17 4q6 3 0 6M18 14q4 1 3 6',
@@ -138,10 +141,69 @@ function table(head, rows) {
 }
 const card = (name, body) => `<div class="card"><h2>${h(name)}</h2>${body}</div>`
 const link = (t) => btn(t.name, 'ticket', t.id, 'link')
+const channelPages = ['WhatsApp', 'Instagram', 'Gmail', 'Shopify']
+const isInbox = () => page === 'Inbox' || channelPages.includes(page)
+const channelOf = (t) => (t.line ? 'WhatsApp' : t.shopId ? 'Shopify' : t.channel || 'Manual')
+function channelPage() {
+  const rows = w.tickets.filter((t) => channelOf(t) === page)
+  const description = {
+    Gmail: 'Test email threads, subject search and reply drafts.',
+    Instagram: 'Test direct messages, comments and story replies.',
+    Shopify: 'Track orders, deliveries, returns and balances.',
+  }
+  const summary =
+    page === 'Shopify'
+      ? money(rows.reduce((n, t) => n + t.amount, 0)) + ' due'
+      : rows.filter((t) => t.unread).length + ' unread'
+  return (
+    '<div class="stack">' +
+    card(
+      page +
+        ' · ' +
+        (page === 'Shopify' && w.providers.shopify ? 'Order webhook configured' : 'Simulation'),
+      '<p>' +
+        description[page] +
+        '</p><div class="between"><span>' +
+        rows.length +
+        ' records · ' +
+        summary +
+        '</span>' +
+        btn('Export filtered CSV', 'csv') +
+        '</div>',
+    ) +
+    inbox() +
+    '</div>'
+  )
+}
+function newTicket(channel) {
+  const specific = {
+    Gmail:
+      field('Sender email', 'address', '', 'email', 'required') +
+      field('Subject', 'subject', '', 'text', 'required'),
+    Instagram:
+      field('Instagram handle', 'address', '', 'text', 'required') +
+      select('Interaction', 'kind', ['Direct message', 'Comment', 'Story reply']),
+    Shopify:
+      field('Order number', 'order', '', 'text', 'required') +
+      field('Balance due · ₹', 'amount', 0, 'number', 'min="0" step="0.01"'),
+  }
+  return popup(
+    'New ' + channel + ' ticket',
+    '<form data-action="create">' +
+      select('Channel', 'channel', ['Manual', ...channelPages], channel) +
+      field('Customer name', 'name', '', 'text', 'required') +
+      field('Phone (optional)', 'phone') +
+      (specific[channel] || '') +
+      select('Category', 'category', categories, channel === 'Shopify' ? 'Sales' : 'General') +
+      area('Customer message', 'body') +
+      submit('Create ticket') +
+      '</form>',
+  )
+}
 function entry(t) {
-  return `<button class="entry ${t.id === active && ['Inbox', 'WhatsApp'].includes(page) ? 'selected' : ''}" data-do="ticket" data-value="${t.id}">
- <div class="between"><b>${h(t.name)}</b>${tag(t.status, due(t) ? 'red' : t.status === 'Waiting' ? 'warn' : '')}</div>
- <p>${h(t.messages.at(-1).body)}</p><small>${h(t.category)} · ${h(person(t.owner))} ${t.due ? ' · ' + h(t.due) : ''}</small></button>`
+  return `<button class="entry ${t.id === active && isInbox() ? 'selected' : ''}" data-do="ticket" data-value="${t.id}">
+ <div class="between"><b>${t.starred ? '★ ' : ''}${t.unread ? '● ' : ''}${h(t.name)}</b>${tag(t.status, due(t) ? 'red' : t.status === 'Waiting' ? 'warn' : '')}</div>
+ <p>${h(t.subject || t.messages.at(-1).body)}</p><small>${h(channelOf(t))} · ${h(t.category)} · ${h(person(t.owner))} ${t.due ? ' · ' + h(t.due) : ''}</small></button>`
 }
 function overview() {
   const ts = w.tickets,
@@ -181,13 +243,31 @@ function overview() {
 function filtered() {
   return w.tickets.filter(
     (t) =>
+      (!channelPages.includes(page) || channelOf(t) === page) &&
+      (filter === 'Archived' || !t.archived || page === 'Reports') &&
       (filter === 'All' ||
+        (filter === 'Starred' && t.starred) ||
+        (filter === 'Unread' && t.unread) ||
+        (filter === 'Archived' && t.archived) ||
         filter === t.status ||
         (filter === 'Mine' && t.owner === w.me.email) ||
         (filter === 'Due' && due(t)) ||
         (filter === 'Unassigned' && !t.owner)) &&
       (!day || t.messages.some((m) => localDate(m.time) === day)) &&
-      [t.id, t.name, t.phone, t.order, t.category, ...t.messages.map((m) => m.body)]
+      [
+        channelOf(t),
+        t.address,
+        t.subject,
+        t.kind,
+        t.tracking,
+        t.returnState,
+        t.id,
+        t.name,
+        t.phone,
+        t.order,
+        t.category,
+        ...t.messages.map((m) => m.body),
+      ]
         .join(' ')
         .toLowerCase()
         .includes(query.toLowerCase()),
@@ -200,6 +280,7 @@ function editor(t) {
  ${field('Follow-up', 'due', t.due, 'date')}${field('Order / invoice', 'order', t.order)}
  ${select('Order stage', 'stage', ['New', 'Confirmed', 'Shipped', 'Delivered', 'Returned'], t.stage)}
  ${field('Balance due · ₹', 'amount', t.amount, 'number', 'min="0" step="0.01"')}</div>
+ ${channelOf(t) === 'Shopify' ? field('Tracking number', 'tracking', t.tracking || '') + select('Return status', 'returnState', ['None', 'Requested', 'Approved', 'Received', 'Refunded', 'Declined'], t.returnState) : ''}
  ${area('Internal note', 'note', t.note)}
  <label><input type="checkbox" name="consent" ${t.consent ? 'checked' : ''}> Customer agreed to messages</label>
  ${submit('Save details')}${owner() ? btn('Delete ticket', 'delete', t.id, 'danger') : ''}</form>`
@@ -208,12 +289,14 @@ function inbox() {
   const items = filtered()
   if (!items.some((t) => t.id === active)) active = items[0]?.id || ''
   const t = current()
-  const queue = `<div class="card stack">${field('Search tickets or messages', 'query', query, 'search') + select('Show', 'filter', ['All', ...statuses, 'Mine', 'Due', 'Unassigned'], filter) + field('Message date', 'day', day, 'date')}
+  const queue = `<div class="card stack">${field('Search tickets or messages', 'query', query, 'search') + select('Show', 'filter', ['All', ...statuses, 'Mine', 'Due', 'Unassigned', 'Unread', 'Starred', 'Archived'], filter) + field('Message date', 'day', day, 'date')}
  <div class="queue">${items.map(entry).join('') || empty}</div></div>`
   if (!t)
     return `<div class="inbox">${queue}${card('Inbox', 'Change the filters or add a ticket.')}</div>`
   return `<div class="inbox">${queue}<div class="stack"><div class="card">
  <div class="between"><div><h2>${h(t.name)}</h2><small>${h(t.phone)} · #${t.id} · ${h(t.category)}</small></div>${btn('Edit details', 'edit')}</div>
+ <p>${h([channelOf(t), t.address, t.kind, t.subject, t.order, t.tracking, t.returnState].filter(Boolean).join(' · '))}</p>
+ <div class="row">${btn(t.starred ? 'Unstar' : 'Star', 'flag', 'starred', 'link') + btn(t.unread ? 'Mark read' : 'Mark unread', 'flag', 'unread', 'link') + btn(t.archived ? 'Restore' : 'Archive', 'flag', 'archived', 'link')}</div>
  <div class="thread">${t.messages.map((m) => `<div class="bubble ${m.side}">${h(m.body)}<br><small>${m.side === 'in' ? 'Customer' : m.side === 'live' ? 'Cloud API · ' + h(m.delivery) : 'Simulated reply'} · ${time(m.time)}</small></div>`).join('')}</div>
  <form data-action="compose">
  ${select('Assistant language', 'language', ['English', 'Tamil', 'Tanglish'])}
@@ -327,7 +410,7 @@ function reports() {
   const items = filtered()
   return `<div class="stack">${card(
     'Daily operations',
-    `<div class="pair">${field('Message date', 'day', day, 'date') + select('Show', 'filter', ['All', ...statuses, 'Mine', 'Due', 'Unassigned'], filter)}</div>
+    `<div class="pair">${field('Message date', 'day', day, 'date') + select('Show', 'filter', ['All', ...statuses, 'Mine', 'Due', 'Unassigned', 'Unread', 'Starred', 'Archived'], filter)}</div>
  <div class="between"><p>${items.length} tickets · ${money(items.reduce((s, t) => s + t.amount, 0))} outstanding</p>${btn('Export CSV', 'csv')}</div>
  ${table(
    ['Customer', 'Category', 'Assigned to', 'Status', 'Last activity'],
@@ -638,6 +721,9 @@ function render() {
   const body = {
     Overview: overview,
     WhatsApp: whatsapp,
+    Instagram: channelPage,
+    Gmail: channelPage,
+    Shopify: channelPage,
     Inbox: inbox,
     Orders: orders,
     Customers: customers,
@@ -664,6 +750,12 @@ function csv() {
   const rows = [
     [
       'Ticket',
+      'Channel',
+      'Address',
+      'Subject',
+      'Interaction',
+      'Tracking',
+      'Return',
       'Customer',
       'Phone',
       'Order',
@@ -677,6 +769,12 @@ function csv() {
     ],
     ...filtered().map((t) => [
       t.id,
+      channelOf(t),
+      t.address || '',
+      t.subject || '',
+      t.kind || '',
+      t.tracking || '',
+      t.returnState || '',
       t.name,
       t.phone,
       t.order,
@@ -714,7 +812,8 @@ async function save(action, data) {
   modal.close()
   w = await api('state')
   if (action === 'create') {
-    if (page !== 'WhatsApp') page = 'Inbox'
+    if (channelPages.includes(page)) page = channelPages.includes(data.channel) ? data.channel : 'Inbox'
+    if (!isInbox()) page = 'Inbox'
     historyView.mode = 'inbox'
     query = day = ''
     filter = 'All'
@@ -796,6 +895,7 @@ document.addEventListener('input', (e) => {
 })
 document.addEventListener('change', (e) => {
   const { name, value } = e.target
+  if (name === 'channel') return newTicket(value)
   if (name === 'waFiles') return work(() => readExports(e.target))
   if (name === 'waOrder') {
     historyView.order = value
@@ -852,12 +952,13 @@ document.addEventListener('click', (e) => {
       return render()
     }
     if (a === 'ticket' || a === 'remind') {
-      if (!['Inbox', 'WhatsApp'].includes(page)) {
+      if (!isInbox()) {
         query = day = ''
         filter = 'All'
       }
-      if (page !== 'WhatsApp') page = 'Inbox'
+      if (!isInbox()) page = 'Inbox'
       active = v
+      if (current()?.archived) filter = 'Archived'
       if (a === 'remind') {
         const t = current()
         drafts.set(
@@ -874,11 +975,8 @@ document.addEventListener('click', (e) => {
       return render()
     }
     if (a === 'edit') return popup('Ticket details', editor(current()))
-    if (a === 'new')
-      return popup(
-        'New support ticket',
-        `<form data-action="create">${field('Customer name', 'name', '', 'text', 'required') + field('Phone (optional)', 'phone') + select('Category', 'category', categories) + area('Customer message', 'body') + submit('Create ticket')}</form>`,
-      )
+    if (a === 'flag') return save('flag', { id: active, key: v })
+    if (a === 'new') return newTicket(channelPages.includes(page) ? page : 'Manual')
     if (a === 'delete' && confirm('Delete this ticket and all its scheduled items?')) {
       drafts.delete(v)
       return save(a, { id: v })

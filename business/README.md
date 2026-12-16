@@ -54,3 +54,9 @@ Deploy the business folder only on Node 24. Set RELAY_PUBLIC_DEMO=yes. Render su
 ### WhatsApp menu
 
 Choose WhatsApp → Chats for the simulated CRM inbox. WhatsApp → Older chats opens one or more authorized text exports on your device without posting them to the server. Extract ZIPs first. Pick the date order before opening the text. Search by date range, sender or words, star entries and page through matches. Counts include dated system notices. Multi-line entries are supported and unrecognized lines are retained. Use Save original .txt to preserve the exact input. Keep the original files. Clearing history, signing out or reloading removes the in-tab view and stars. The viewer does not reconstruct omitted media, sync a phone or import old chats into the company database.
+
+### Channel demos
+
+Choose Instagram, Gmail or Shopify for a filtered work queue. Inbox combines all channels. Create a test ticket from a channel page and use Edit details for assignments and notes. Record fictional consent before simulating a reply. Use the Archive, Unread and Starred filters to organize work. New simulated inbound messages reopen archived tickets.
+
+Instagram supports sample direct messages, comments and story replies. Gmail supports sender, subject, search and simulated threads. Shopify supports order references, fulfillment stage, balances, tracking numbers and returns. Filtered CSV exports include channel metadata. These features do not connect personal accounts or initiate refunds. The online demo never posts, sends or charges. Gmail and Instagram live authorization and synchronization are not implemented. The existing Shopify webhook is for a separate configured environment.
