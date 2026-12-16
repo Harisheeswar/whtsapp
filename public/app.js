@@ -115,6 +115,7 @@ async function boot() {
   renderState(await api('status'))
   stream?.close()
   stream = new EventSource('/api/events' + (tabId ? '?tab=' + enc(tabId) : ''))
+  stream.addEventListener('storage_warning', () => toast('History storage failed. Keep this session open and check Atlas.'))
   stream.addEventListener('state', (e) => renderState(JSON.parse(e.data)))
   stream.addEventListener('pair_error', (e) =>
     toast(JSON.parse(e.data).message),
@@ -435,7 +436,10 @@ async function loadMessages() {
   const messages = await api(pathFor(chat) + '/messages?limit=' + limit + '&offset=' + historyOffset)
   if (seq !== msgSeq) return
   show('latestMsgsBtn', historyOffset > 0)
-  $('loadMoreMsgsBtn').disabled = messages.length < limit
+  const older = $('loadMoreMsgsBtn')
+  older.textContent = messages.length < limit ? '📱' : '⇧'
+  older.dataset.phone = messages.length < limit ? 'yes' : 'no'
+  older.title = messages.length < limit ? 'Request older messages from phone' : 'Load older messages'
   const box = $('messageList'),
     bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 50,
     oldHeight = box.scrollHeight
@@ -449,7 +453,7 @@ async function loadMessages() {
         if (m.author) a.prepend(make('small', m.author.split('@')[0]))
         const meta = make(
           'small',
-          new Date(m.timestamp * 1000).toLocaleTimeString([], {
+          new Date(m.timestamp * 1000).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric',
             hour: '2-digit',
             minute: '2-digit',
           }) +
@@ -517,7 +521,21 @@ function messageActions(m) {
   )
   show('modalOverlay')
 }
-click('loadMoreMsgsBtn', () => {
+click('loadMoreMsgsBtn', async () => {
+  if (!chat) return
+  if ($('loadMoreMsgsBtn').dataset.phone === 'yes') {
+    const current = chat
+    const result = await api(pathFor(chat) + '/older', {})
+    if (current !== chat) return
+    const date = result.oldest ? ' Oldest synced date is ' + new Date(result.oldest * 1000).toLocaleDateString() : ''
+    toast(({
+      requested: 'Requested older messages. Keep your phone online.',
+      waiting: 'Waiting for your phone.',
+      no_anchor: 'No synced message to start from.',
+      unsupported: 'Phone requests require socket mode.',
+    }[result.status] || 'History request failed.') + date)
+    return loadMessages()
+  }
   if (limit < 300) limit = Math.min(300, limit + 40)
   else {
     historyOffset += 260

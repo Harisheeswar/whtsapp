@@ -133,6 +133,36 @@ async function test() {
       })),
     })
     assert.equal((await a.getMessages(chatId, 1))[0].timestamp, 6101)
+    assert.equal((await a.getMessages(chatId, 1, 6005))[0].body, 'old')
+    const group = '12345678@g.us'
+    const batch = ts => sock.ev.emit('messaging-history.set', { messages: [
+      {key: {remoteJid: group, id: 'group-' + ts}, messageTimestamp: ts, message: {conversation: 'past'}},
+    ] })
+    const calls = []
+    sock.fetchMessageHistory = async (count, key, time) => calls.push([count, key.remoteJid, time])
+    batch(1800000000)
+    await a.requestOlder(group)
+    batch(1700000000)
+    await new Promise(resolve => setTimeout(resolve, 5100))
+    assert.deepEqual(calls, [[50, group, 1800000000000], [50, group, 1700000000000]])
+    let requested
+    sock.fetchMessageHistory = async (...args) => { requested = args }
+    assert.equal((await a.requestOlder(chatId)).status, 'requested')
+    assert.equal(requested[2], 1000)
+    assert.equal((await a.requestOlder(chatId)).status, 'waiting')
+    sock.ev.emit('messages.upsert', { type: 'append', messages: [
+      {key: {remoteJid: jid, id: 'older-0'}, messageTimestamp: 100, message: {conversation: 'duplicate'}},
+    ] })
+    assert.equal((await a.requestOlder(chatId)).status, 'waiting')
+    const midnight = Date.parse('2026-07-01T00:00:00+05:30') / 1000
+    for (const delta of [-1, 0, 86399, 86400]) {
+      client.remember({ key: {remoteJid: jid, id: 'day' + delta},
+        messageTimestamp: midnight + delta, message: {conversation: 'test'} })
+    }
+    const day = await a.readDay(chatId, '2026-07-01', 1)
+    assert.equal(day.nextOffset, 1)
+    assert.equal(day.messages[0].timestamp, midnight + 86399)
+    assert.equal((await a.readDay(chatId, '2026-07-01', 1, 1)).messages[0].timestamp, midnight)
     assert.ok(client.rows.size <= 5000 && client.bytes <= 12 * 1024 * 1024)
     sock.ev.emit('connection.update', {
       connection: 'close',

@@ -16,7 +16,13 @@ async function openAccounts(env) {
   await users.createIndex({ invitation: 1 }, { unique: true })
   const config = await store.collection('settings').findOneAndUpdate(
     { _id: 'mcp' }, { $setOnInsert: { secret: random() } }, { upsert: true, returnDocument: 'after' })
-  return { users, secret: config.secret, close: () => db.close() }
+  let vaultFor
+  if (env.WA_STORAGE_KEY) {
+    const collection = store.collection('wa_vault')
+    vaultFor = require('./vault').openVaults(collection, env.WA_STORAGE_KEY)
+    await collection.createIndex({ owner: 1, kind: 1 })
+  }
+  return { users, vaultFor, secret: config.secret, close: () => db.close() }
 }
 
 function createAccounts(users, codes) {

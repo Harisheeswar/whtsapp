@@ -247,8 +247,8 @@ function createAssistant(client, deps = {}) {
 
   async function getMessages(chatId, limit = 40, offset = 0) {
     const chat = await client.getChatById(chatId)
-    const count = Math.min(Math.max(Number(limit) || 40, 1), 300)
-    const skip = Math.max(0, Math.min(5000, Math.floor(Number(offset) || 0)))
+    const count = Math.min(Math.max(Math.floor(Number(limit)) || 40, 1), 300)
+    const skip = Math.max(0, Math.min(chat.fetchPage ? 2147483647 : 5000, Math.floor(Number(offset) || 0)))
     const raw = chat.fetchPage
       ? await chat.fetchPage(count, skip)
       : (await chat.fetchMessages({ limit: count + skip })).slice(-count - skip, skip ? -skip : undefined)
@@ -440,6 +440,20 @@ function createAssistant(client, deps = {}) {
     enrichMessage,
     getChats,
     getMessages,
+    async requestOlder(chatId, date) {
+      if (!client.older) return { status: 'unsupported', complete: false }
+      return client.older(chatId, date ? Date.parse(date + 'T00:00:00+05:30') / 1000 : 0)
+    },
+    async readDay(chatId, date, limit = 20, offset = 0) {
+      if (!client.datePage) return { status: 'unsupported', complete: false, messages: [] }
+      const start = Date.parse(date + 'T00:00:00+05:30') / 1000
+      const { rows, oldest } = await client.datePage(chatId, start, start + 86400, limit + 1, offset)
+      const more = rows.length > limit
+      if (more) rows.shift()
+      return { date, timezone: 'Asia/Kolkata', oldest, complete: false,
+        status: !oldest ? 'no_anchor' : oldest >= start ? 'request_older_messages' : 'synced_results_only',
+        nextOffset: more ? offset + limit : null, messages: rows.map(m => serializeMessage(m)) }
+    },
     sendMessage: sendMessagePayload,
     sendPoll,
     sendLocation,

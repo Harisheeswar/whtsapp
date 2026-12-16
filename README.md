@@ -4,7 +4,9 @@
 
 Render defaults to the Baileys socket client to avoid running Chromium on a 512 MiB service. Set WA_ENGINE=browser to opt back into Chromium on a larger instance. Local startup defaults to browser mode. APP_PASSWORD is required on Render. Both modes use unofficial WhatsApp clients and may stop working after upstream changes.
 
-Link the new device once using QR or a phone code. The socket session is separate from the existing browser profile, under DATA_DIR/profile/socket-auth on Docker. It is sensitive. Keep it out of Git and logs. Free instances without a persistent disk can require a new link after replacement. Full history is requested when linking. WhatsApp decides what is shared. Chat history is held in memory (up to 5,000 messages or 12 MiB of serialized rows). Search covers synchronized messages only. Older history and detailed receipts or group information may be incomplete.
+Link the new device once using QR or a phone code. The socket session is separate from the existing browser profile, under DATA_DIR/profile/socket-auth on Docker. It is sensitive. Keep it out of Git and logs. Free instances without a persistent disk can require a new link after replacement. Full history is requested when linking. WhatsApp decides what is shared. Socket mode requires Node 22.13+ with node:sqlite. A private temporary SQLite database holds synced messages per active session, including older rows beyond the 5,000-message or 12 MiB memory cache. Temporary storage is limited by available disk and is lost on logout or process restart. It is not a backup.
+
+Use the phone icon at the end of the chat pages to request all available history. Keep the phone online. In Claude, ask “Use request_older_messages for IZONIS Chennai - Goa Medical without a date. Continue through older batches while the oldest timestamp advances.” For a particular day, use read_messages_by_date with YYYY-MM-DD in India time and follow nextOffset until null. Requests use 50 messages per batch and continue into earlier history only while the oldest timestamp advances, stopping after 100 batches or about 30 seconds without progress. Check the oldest timestamp before requesting another run. A date in range can still have gaps. Search covers synchronized messages only. Older history and detailed receipts or group information may be incomplete.
 
 GET /api/health reports the active engine and phase. A qr phase means the service is waiting for a scan. Only ready indicates a connected account.
 
@@ -136,7 +138,32 @@ No Google account, email provider or SMS is needed.
 
 Run a single instance. MAX_ACTIVE_USERS defaults to two loaded WhatsApp clients
 per process. Lock signs out the browser while WhatsApp stays linked. Restarting
-clears browser sessions and MCP grants. The WhatsApp device keys and settings
-remain separate files under DATA_DIR/users and need a persistent disk to
-survive instance replacement. MongoDB does not store WhatsApp keys or messages.
-Protect both storage locations. No shared WhatsApp profile is migrated.
+clears browser sessions and MCP grants. Without WA_STORAGE_KEY, device keys and settings
+remain under DATA_DIR/users and history is temporary.
+
+### Optional encrypted Atlas storage in accounts mode
+
+Before switching, preserve any important messages on your phone. Deployment
+replaces the old process. This release cannot import an earlier process's
+in-memory messages or device files. Expect to link once more. All account users
+on this instance will have encrypted storage enabled. Get agreement first.
+
+Generate a new random 32-byte key in a password manager (64 hexadecimal
+characters). Store a separate secure backup. Set WA_STORAGE_KEY as a private
+Render environment variable alongside MONGODB_URI. Never put it in Git, logs or
+chat. Keep the same value across deploys. Removing it switches back to local
+storage and changing it prevents recovery. Use one instance only.
+
+The wa_vault collection holds AES-256-GCM encrypted WhatsApp device credentials,
+protocol keys and synced message rows, with an HKDF key per app account. Metadata
+includes opaque record identifiers, types and sizes. The running app can decrypt
+the data. Restrict access to both Render and Atlas. An active process still uses
+temporary SQLite. This is not a permanent media backup. After restart sign in
+to reload the linked device and history. Browser sessions and Claude grants
+still require fresh authorization. Settings remain local.
+
+Locking the web app keeps the encrypted data. Unlinking WhatsApp or receiving a
+device logout clears the account's vault. Deletions received while connected
+remove corresponding records. Monitor Atlas capacity and storage warnings.
+A crash or database outage can lose pending writes. Verify with a test account
+and a controlled restart before relying on persistence.

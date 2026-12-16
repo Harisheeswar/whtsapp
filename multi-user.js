@@ -73,7 +73,7 @@ function createGateway(env, db, adapter = require('./socket-client')) {
         if (!user) {
           if (users.size >= capacity) return end(503, 'Account capacity reached.')
           const dir = path.resolve(env.DATA_DIR || 'PersonalWA', 'users', key)
-          const client = new adapter.SocketClient(dir)
+          const client = new adapter.SocketClient(dir, undefined, db.vaultFor?.(key))
           user = createAppServer({ client, WAWebJS: adapter, privateTenant: origin,
             dataDir: path.join(dir, 'settings'), appPassword: random() })
           user.username = name
@@ -110,6 +110,12 @@ function createGateway(env, db, adapter = require('./socket-client')) {
       else res.end()
     }
   })
+  server.shutdown = async () => {
+    server.close()
+    for (const id of sessions.keys()) remove(id)
+    const results = await Promise.allSettled([...users.values()].map(user => user.shutdown()))
+    if (results.some(r => r.status === 'rejected')) throw Error('Could not flush all users')
+  }
   server.once('close', () => clearInterval(timer))
   return server
 }
