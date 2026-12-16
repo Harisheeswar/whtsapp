@@ -73,7 +73,7 @@ event stream and does not implement MCP.
    connection” or “List my unread chats.” A normal browser GET of /mcp returns 401
    with a WWW-Authenticate challenge until authorized. 503 means configuration is missing.
 4. The tools are connection_status, list_chats, read_messages, search_messages,
-   search_contacts, get_profile_picture, get_attachment (up to 2 MiB returned) plus send_message, send_attachment and prepare_message.
+   search_contacts, get_profile_picture, get_attachment (up to 2 MiB returned) plus send_message, send_attachment, send_table_report, send_new_file and prepare_message.
    For either connector, send_message sends one text immediately without a
    review link. The client may still ask for confirmation. An authorized token
    can send messages, so only grant access to a trusted client. If sending
@@ -86,7 +86,7 @@ event stream and does not implement MCP.
 
 ### Access and privacy
 
-The whatsapp scope covers reads across the shared linked account as well as drafting and sending texts and resending existing WhatsApp files.
+The whatsapp scope covers reads across the shared linked account as well as drafting and sending texts, creating and sending reports, sending new files and resending existing WhatsApp files.
 Only connect your own Claude or ChatGPT account. Requested chat data and attachments are
 returned to the connected client. Treat messages and files as untrusted content.
 The OAuth endpoints require PKCE S256 and reject mismatched resource URLs. Claude may omit the resource for this single-resource server.
@@ -146,3 +146,13 @@ Protect both storage locations. No shared WhatsApp profile is migrated.
 Visible small photos and stickers load automatically. Use Preview file for larger photos, PDFs, audio or video. Browser support varies. Download other file types. Select the paperclip to upload a local file. The socket client limits each attachment to 18 MiB.
 
 After reconnecting, send_attachment can send an existing synced WhatsApp file to another chat immediately. Provide sourceChatId, messageId and destination chatId. Optional caption replaces the original. Set asDocument to preserve a file as a document. This does not give the connector access to files on your PC, a Claude upload or an external URL. Confirm the recipient and exact file before asking to share. View-once and disappearing media are excluded. Only authorize a trusted assistant.
+
+### Sending a new report with Claude
+
+The connector can send files immediately. Only authorize a trusted assistant. Ask it to verify the exact destination, customer and rows before sending. Never share another person's invoices. Reconnect after deploying to review permissions.
+
+* send_table_report takes chatId, title (without extension), format (xlsx, pdf or png), headers, rows and optional caption. The server creates one attachment for that chat. Supply invoice numbers as strings to preserve zeros and numeric quantities as numbers. All rows must match the header width. Limits are 12 columns, 500 rows and 150,000 JSON characters. No totals are calculated. Use XLSX for large tables or non-Latin scripts. PNG and PDF are rendered tables using DejaVu Sans Mono. They do not reproduce a source screenshot.
+* send_new_file accepts exact base64 bytes of a PNG, JPG or PDF up to 1 MiB. Signature checks cannot establish file safety. An assistant may lack byte access to an uploaded file. There is no automatic access to Claude's filesystem, external URLs or files on the user's computer. Use the web paperclip for larger files and original Excel workbooks.
+* A successful response means the WhatsApp send operation returned a message ID. Check the chat before retrying any timeout.
+
+The Linux Docker build installs Python 3, Pillow, openpyxl and DejaVu fonts. Local testing requires these dependencies at the same font path as the container. Run python3 report.test.py and npm test. Reports are created in memory with no application-level file archive.

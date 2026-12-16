@@ -130,7 +130,7 @@ async function test() {
       )
       const formPage = await confirmation(await begin({}))
       assert.match(formPage.html, /Connect Claude/)
-      assert.match(formPage.html, /sending texts and resending existing WhatsApp attachments directly/)
+      assert.match(formPage.html, /sending texts, new reports, files and existing WhatsApp attachments directly/)
       const approved = await formPage.submit(password)
       const target = new URL(approved.headers.get('location'))
       assert.equal(target.origin + target.pathname, claude)
@@ -158,7 +158,7 @@ async function test() {
       assert.ok((await tokens.json()).access_token)
     }
     const consent = await confirmation(await authorize())
-    assert.match(consent.html, /sending texts and resending existing WhatsApp attachments directly/)
+    assert.match(consent.html, /sending texts, new reports, files and existing WhatsApp attachments directly/)
     for (const headers of [
       { origin: 'null', cookie: consent.cookie },
       { origin: 'https://other.invalid', cookie: consent.cookie },
@@ -212,7 +212,7 @@ async function test() {
       }),
     )
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 10)
+    assert.equal(tools.length, 12)
     const direct = tools.find(t => t.name === 'send_message')
     assert.equal(direct.annotations.readOnlyHint, false)
     assert.equal(direct.annotations.idempotentHint, false)
@@ -309,6 +309,25 @@ async function test() {
     app.assistant.downloadMedia = async () => null
     assert.equal((await call('send_attachment', args)).isError, true)
     assert.equal(forwarded, null)
+    const sample = {chatId, title:'Example returns', format:'xlsx', headers:['Invoice','Qty'],
+      rows:Array.from({length:6},(_,i)=>['000'+i,-i-1])}
+    const badReport = await call('send_table_report',{...sample,rows:[['a']]})
+    assert.equal(badReport.isError,true)
+    assert.equal(forwarded,null)
+    for (const [format,signature] of [['xlsx','504b0304'],['png','89504e47'],['pdf','25504446']]) {
+      const r = await call('send_table_report',{...sample,format})
+      assert.equal(JSON.parse(r.content[0].text).sent,true)
+      assert.equal(forwarded.chatId,chatId)
+      assert.equal(forwarded.media.filename,'Example returns.'+format)
+      assert.equal(Buffer.from(forwarded.media.data,'base64').subarray(0,4).toString('hex'),signature)
+      assert.equal(forwarded.options.sendMediaAsDocument,format!=='png')
+    }
+    const upload = {chatId,title:'New file',format:'pdf',data:forwarded.media.data}
+    forwarded=null
+    assert.equal((await call('send_new_file',{...upload,format:'png'})).isError,true)
+    assert.equal(forwarded,null)
+    await call('send_new_file',upload)
+    assert.equal(forwarded.media.data,upload.data)
     wa.emit('disconnected', 'test')
     assert.equal((await request('/mcp', { headers })).status, 401)
     console.log('MCP OAuth, transport and approval tests passed')
