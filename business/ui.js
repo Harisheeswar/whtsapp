@@ -8,7 +8,7 @@ const h = (x) =>
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   )
 const hosted = typeof location !== 'undefined' && location.protocol === 'https:'
-const brand = '<div class="brand"><span class="mark">↗</span>Relay</div>'
+const brand = '<div class="brand"><span class="mark">↗</span>Protocal</div>'
 const categories = ['Delivery', 'Payment', 'Return', 'Sales', 'General']
 const statuses = ['Open', 'Waiting', 'Resolved']
 const pages = {
@@ -305,7 +305,7 @@ function inbox() {
  ${area('Message', 'body', drafts.get(t.id) || '')}
  <div class="pair">${select('Action', 'kind', [...(t.line ? [] : [['in', 'Simulate incoming']]), ['out', 'Simulate reply'], ['schedule', 'Schedule reply']], t.consent || t.line ? 'out' : 'in')}
  ${field('Schedule time · local', 'when', '', 'datetime-local')}</div>
- <small>${t.consent ? 'Consent recorded.' : 'Edit details to record consent before replying.'} No messages leave Relay.</small>
+ <small>${t.consent ? 'Consent recorded.' : 'Edit details to record consent before replying.'} No messages leave Protocal.</small>
  ${submit('Run simulation')}</form>${t.line && owner() && w.providers.send ? btn('Send live WhatsApp reply', 'live', t.id, 'danger') : ''}</div>
  ${card('Ticket summary', `<div class="row">${tag(t.status)} ${tag(t.priority, t.priority === 'High' ? 'warn' : '')} ${h(person(t.owner))} · ${h(t.due || 'No follow-up')}</div><p>${h(t.order)} · ${h(t.stage)} · ${money(t.amount)} due</p><p>${h(t.note)}</p>`)}
  </div></div>`
@@ -452,7 +452,7 @@ function settings() {
         (owner()
           ? '<form data-action="brand">' +
             field('Company', 'company', w.company) +
-            field('Product name', 'brand', w.brand || 'Relay') +
+            field('Product name', 'brand', w.brand || 'Protocal') +
             submit('Save branding') +
             '</form><small>Workspace ID for local configuration</small><p>' +
             h(w.workspace) +
@@ -796,7 +796,7 @@ function csv() {
     .join('\r\n')
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob(['\ufeff', content], { type: 'text/csv' }))
-  a.download = 'Relay-' + localDate(Date.now()) + '.csv'
+  a.download = 'Protocal-' + localDate(Date.now()) + '.csv'
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }

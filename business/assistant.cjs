@@ -1,5 +1,5 @@
 'use strict'
-// Local newline-delimited JSON-RPC. Only aggregate data can leave Relay.
+// Local newline-delimited JSON-RPC. Only aggregate data can leave Protocal.
 const readline = require('node:readline')
 const tool = {
   name: 'relay_summary',
@@ -34,7 +34,7 @@ async function handle(msg) {
     } catch {
       reply.result = {
         isError: true,
-        content: [{ type: 'text', text: 'Start Relay and check RELAY_REPORT_KEY.' }],
+        content: [{ type: 'text', text: 'Start Protocal and check RELAY_REPORT_KEY.' }],
       }
     }
   } else reply.error = { code: -32601, message: 'Unsupported operation' }

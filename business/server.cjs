@@ -702,12 +702,12 @@ if (require.main === module) {
   const server = create(process.env.RELAY_DIR || path.join(require('node:os').homedir(), '.relay-pilot'))
   if (process.env.RELAY_PUBLIC_DEMO === 'yes') {
     server.listen(Number(process.env.PORT || 10000), '0.0.0.0', () =>
-      console.log('Relay demo listening'),
+      console.log('Protocal demo listening'),
     )
   } else
     server.listen(4180, '127.0.0.1', () => {
       const url = 'http://127.0.0.1:4180'
-      console.log('Relay local pilot • ' + url)
+      console.log('Protocal local pilot • ' + url)
       if (process.platform === 'win32' && process.argv.includes('--open'))
         require('node:child_process').spawn('cmd', ['/c', 'start', '', url])
     })
