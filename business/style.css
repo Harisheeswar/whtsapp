@@ -499,3 +499,9 @@ nav button[data-value='WhatsApp'] svg {
   display: block;
   margin-bottom: 6px;
 }
+.hrh-logo { display: grid; gap: 8px; }
+.hrh-logo .brand { letter-spacing: 0.08em; }
+.hrh-name { color: #c1e8db; font-size: 14px; line-height: 1.45; }
+@media (min-width: 801px) {
+  aside .hrh-name { font-size: 11px; }
+}

@@ -57,6 +57,7 @@ async function ui(state) {
   for (const page of vm.runInContext('Object.keys(pages)', ctx)) {
     vm.runInContext('page=' + JSON.stringify(page) + ';render()', ctx)
     assert.ok(app.innerHTML.includes('<main>'), page)
+    assert.ok(app.innerHTML.includes("Holistic · Resourceful · Hosting"))
     assert.ok(!app.innerHTML.includes('<script>'), page)
   }
   assert.ok(app.innerHTML.includes('data-value="WhatsApp"'))

@@ -1,12 +1,12 @@
-# Protocal • Local business pilot
+# HRH • Local business pilot
 
-Use this folder independently of the personal WhatsApp app in the repository root. Protocal uses Node.js built-ins and its own database. No customer data or credentials are bundled.
+Use this folder independently of the personal WhatsApp app in the repository root. HRH uses Node.js built-ins and its own database. No customer data or credentials are bundled.
 
 ## Start in Windows
 
 1. Extract the entire repository ZIP. Open the **business** folder.
 2. Install Node.js 24 LTS if needed. Double-click **Start.cmd** and leave its window open. Alternatively run `node server.cjs` in this folder.
-3. Visit [Protocal on this computer](http://127.0.0.1:4180). The default form creates five fictional tickets. Choose a unique password with at least 12 characters. Use **Sign in** with the same email next time, or **Create company** for an empty workspace.
+3. Visit [HRH on this computer](http://127.0.0.1:4180). The default form creates five fictional tickets. Choose a unique password with at least 12 characters. Use **Sign in** with the same email next time, or **Create company** for an empty workspace.
 4. Use Ctrl+C in the terminal to stop the server. The original one-page mockup in inbox.html is independent and does not access this database.
 
 ## Ten-minute walkthrough
@@ -21,7 +21,7 @@ Use this folder independently of the personal WhatsApp app in the repository roo
 
 ## Local assistant
 
-Built-in replies use English, Tamil or Tanglish templates and a latest-request summary. To enable model-generated drafts and summaries, run Ollama locally with an installed model and set RELAY_MODEL to its exact name before starting Protocal. Model requests include the most recent ten messages and the workspace reference. Test with fictional data. Review outputs before using them.
+Built-in replies use English, Tamil or Tanglish templates and a latest-request summary. To enable model-generated drafts and summaries, run Ollama locally with an installed model and set RELAY_MODEL to its exact name before starting HRH. Model requests include the most recent ten messages and the workspace reference. Test with fictional data. Review outputs before using them.
 
 For a local desktop client supporting stdio MCP, generate a reporting key in Settings. Set the command to node, pass the full path to assistant.cjs as its sole argument and set RELAY_REPORT_KEY privately in that client's environment. The relay_summary tool reads only aggregate counts and outstanding INR from the running local server. Revoke the key in Settings. This is separate from the personal app's remote connector.
 
